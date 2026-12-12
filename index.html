@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Guerreiro Animais — Beta 4.0 Mobile</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2' fill='%230f172a'/%3E%3Crect x='2' y='2' width='12' height='12' fill='%23b45309'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23facc15'/%3E%3Crect x='5' y='5' width='6' height='6' fill='%2306b6d4'/%3E%3Crect x='7' y='7' width='2' height='2' fill='%23fff'/%3E%3C/svg%3E" />
+  <meta name="description" content="Jogo RPG 3D Voxel em turnos com captura de Guerreiros Animais — Versão Mobile." />
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Plaquinhas flutuantes 3D->2D sobre criaturas selvagens, NPCs e pasto -->
+    <div id="world-labels-layer" class="ui-layer pointer-events-none"></div>
+
+    <!-- Tela Inicial + Seleção de Inicial (sobre o mundo 3D ao vivo nos 3 pedestais) -->
+    <div id="title-screen" class="ui-layer"></div>
+
+    <!-- HUD de Exploração 3D -->
+    <div id="explore-hud" class="ui-layer hidden"></div>
+
+    <!-- Controles Virtuais Touch / Mobile -->
+    <div id="touch-controls" class="ui-layer hidden pointer-events-none"></div>
+
+    <!-- HUD de Batalha RPG por Turnos -->
+    <div id="battle-hud" class="ui-layer hidden"></div>
+
+    <!-- Modais: Craft (E), Equipe (T), Animapedia (P), Mapa (B), Missões/Torre (J), Config -->
+    <div id="modal-layer" class="ui-layer hidden"></div>
+
+    <!-- Contador opcional de FPS -->
+    <div id="fps-counter" class="fps-counter hidden">60 FPS</div>
+
+    <!-- Aviso de orientação horizontal para celulares em pé -->
+    <div id="rotate-overlay" class="rotate-overlay hidden">
+      <div class="rotate-card">
+        <div class="rotate-icon">📱 ↻</div>
+        <h3>Gire o celular para horizontal</h3>
+        <p>O jogo fica muito mais confortável e com visão completa em modo paisagem.</p>
+        <button id="btn-continue-portrait" class="btn-craft">Continuar em pé mesmo</button>
+      </div>
+    </div>
+
+    <!-- Notificações rápidas (Toasts) -->
+    <div id="toast-layer" class="ui-layer pointer-events-none"></div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
