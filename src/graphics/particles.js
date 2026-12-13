@@ -231,6 +231,24 @@ export class ParticleSystem {
     }
   }
 
+  emitWhistleRing(center) {
+    for (let i = 0; i < 18; i++) {
+      const ang = (i / 18) * Math.PI * 2;
+      this.spawn({
+        x: center.x + Math.cos(ang) * 0.5,
+        y: center.y + 1.65,
+        z: center.z + Math.sin(ang) * 0.5,
+        vx: Math.cos(ang) * 4.8,
+        vy: 0.4 + Math.random() * 0.4,
+        vz: Math.sin(ang) * 4.8,
+        color: i % 2 === 0 ? '#fde047' : '#38bdf8',
+        size: 0.14,
+        life: 0.55,
+        gravity: -0.2
+      });
+    }
+  }
+
   update(dt) {
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];

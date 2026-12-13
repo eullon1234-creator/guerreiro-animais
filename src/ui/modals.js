@@ -208,10 +208,22 @@ export class ModalManager {
     const availableAmulets = ['amulet_solar', 'amulet_obsidian', 'amulet_feather'].filter(
       (id) => this.gameState.getItemCount(id) > 0
     );
+    const xpCandies = ['xp_candy_s', 'xp_candy_m', 'xp_candy_l'].filter(
+      (id) => this.gameState.getItemCount(id) > 0
+    );
+    const ownedTms = Object.values(ITEMS).filter(
+      (it) => it.category === 'tm' && this.gameState.getItemCount(it.id) > 0
+    );
+    const campActive = this.gameState.campBuff?.expiresAt > Date.now();
 
     return `
       <div class="party-modal-layout">
         <h3>Equipe Ativa (${this.gameState.party.length}/6) — Líder segue você e pode servir de Montaria [R]!</h3>
+        ${
+          campActive
+            ? `<div class="dex-summary" style="margin-bottom:8px;border-color:#f59e0b;color:#fde68a">🍲 Bônus Ativo: <b>${this.gameState.campBuff.label}</b></div>`
+            : ''
+        }
         <div class="pm-grid">
           ${this.gameState.party
             .map((c, idx) => {
@@ -222,6 +234,9 @@ export class ModalManager {
               const needEp = c.ep < c.maxEp;
               const evoCheck = this.gameState.canEvolve(c);
               const amuletItem = c.amuletId ? ITEMS[c.amuletId] : null;
+              const compatTms = ownedTms.filter((tm) => tm.compatibleElements.includes(sp.element));
+              const movesList =
+                Array.isArray(c.customMoves) && c.customMoves.length > 0 ? c.customMoves : sp.moves;
               return `
                 <div class="pm-card ${c.evolved ? 'evolved' : ''} ${c.shiny ? 'shiny-card' : ''}">
                   <img src="${getCreaturePortrait(c.speciesId, Boolean(c.shiny))}" alt="${dispName}" />
@@ -233,6 +248,7 @@ export class ModalManager {
                     </div>
                     <div class="pm-el" style="color:${el.color}">${el.symbol} ${el.name} · XP ${c.xp}/${c.nextXp}</div>
                     <div class="pm-stats">HP ${c.hp}/${c.maxHp} · EP ${c.ep}/${c.maxEp} · ATQ ${c.atk} · DEF ${c.def} · VEL ${c.spd}</div>
+                    <div class="pm-stats" style="color:#94a3b8;font-size:11px">Golpes: ${movesList.map((m) => m.name).join(' · ')}</div>
                     ${
                       amuletItem
                         ? `<div class="pm-amulet-row">
@@ -250,6 +266,32 @@ export class ModalManager {
                                  .join('')}
                              </div>`
                           : ''
+                    }
+                    ${
+                      xpCandies.length > 0
+                        ? `<div class="pm-amulet-row">
+                             <span>🍬 Doce XP:</span>
+                             ${xpCandies
+                               .map(
+                                 (cid) =>
+                                   `<button class="pm-mini-btn equip" data-candy-idx="${idx}" data-candy-id="${cid}">+${ITEMS[cid].xpAmount} XP (x${this.gameState.getItemCount(cid)})</button>`
+                               )
+                               .join('')}
+                           </div>`
+                        : ''
+                    }
+                    ${
+                      compatTms.length > 0
+                        ? `<div class="pm-amulet-row">
+                             <span>💿 TM:</span>
+                             ${compatTms
+                               .map(
+                                 (tm) =>
+                                   `<button class="pm-mini-btn equip" data-tm-idx="${idx}" data-tm-id="${tm.id}" title="${tm.description}">${tm.move.name} (x${this.gameState.getItemCount(tm.id)})</button>`
+                               )
+                               .join('')}
+                           </div>`
+                        : ''
                     }
                     ${
                       sp.evolution && !c.evolved
@@ -630,6 +672,10 @@ export class ModalManager {
               <button class="sp-btn ${s.showFps ? 'active' : ''}" data-toggle-setting="showFps">${s.showFps ? 'Visível' : 'Oculto'}</button>
             </div>
             <div class="set-row">
+              <span>Câmera Rápida em Batalha</span>
+              <button class="sp-btn ${s.fastBattleCamera ? 'active' : ''}" data-toggle-setting="fastBattleCamera">${s.fastBattleCamera ? 'Ligada' : 'Normal'}</button>
+            </div>
+            <div class="set-row">
               <span>Música de Fundo</span>
               <button class="sp-btn ${s.musicEnabled !== false ? 'active' : ''}" data-toggle-setting="musicEnabled">${s.musicEnabled !== false ? 'Ligada' : 'Desligada'}</button>
             </div>
@@ -758,6 +804,44 @@ export class ModalManager {
           this.onQuestProgress?.();
           this.render();
         }
+      });
+    });
+
+    this.container.querySelectorAll('[data-candy-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = this.gameState.useXpCandy(
+          Number(btn.dataset.candyIdx),
+          btn.dataset.candyId
+        );
+        if (res) {
+          if (res.evolvedTo) soundEngine.playEvolution();
+          else if (res.leveledUp > 0) soundEngine.playLevelUp();
+          else soundEngine.playHeal();
+          this.onShowToast?.(
+            res.evolvedTo
+              ? `✨ ${res.name} evoluiu para ${res.evolvedTo}!`
+              : `🍬 ${res.name} ganhou +${res.xpAmount} XP!`
+          );
+          this.onPartyUpdated?.();
+          this.render();
+        }
+      });
+    });
+
+    this.container.querySelectorAll('[data-tm-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = this.gameState.teachTmMove(Number(btn.dataset.tmIdx), btn.dataset.tmId);
+        if (!res) return;
+        if (res.alreadyKnown) {
+          this.onShowToast?.(`${res.name} já conhece ${res.moveName}!`);
+          return;
+        }
+        soundEngine.playQuestComplete();
+        this.onShowToast?.(
+          `💿 ${res.name} aprendeu ${res.learnedName}${res.replacedName ? ` (substituiu ${res.replacedName})` : ''}!`
+        );
+        this.onPartyUpdated?.();
+        this.render();
       });
     });
 

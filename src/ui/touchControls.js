@@ -8,7 +8,7 @@
 export class TouchControlsUI {
   constructor(
     container,
-    { player, onInteract, onPrimary, onSecondary, onMiningHold, onToggleMount }
+    { player, onInteract, onPrimary, onSecondary, onMiningHold, onToggleMount, onWhistle, onToggleCrouch }
   ) {
     this.container = container;
     this.player = player;
@@ -17,6 +17,8 @@ export class TouchControlsUI {
     this.onSecondary = onSecondary;
     this.onMiningHold = onMiningHold;
     this.onToggleMount = onToggleMount;
+    this.onWhistle = onWhistle;
+    this.onToggleCrouch = onToggleCrouch;
 
     const isTouchDevice =
       typeof window !== 'undefined' &&
@@ -27,6 +29,7 @@ export class TouchControlsUI {
     this.modeAllows = false;
     this.joyTouchId = null;
     this.lookTouchId = null;
+    this.pinchDist = null;
     this.lastLookPos = { x: 0, y: 0 };
     this.joyOrigin = { cx: 0, cy: 0 };
 
@@ -45,6 +48,8 @@ export class TouchControlsUI {
 
       <div class="tc-actions-cluster pointer-events-auto">
         <div class="tc-actions-row">
+          <button class="tc-btn tc-sub" id="tc-btn-whistle" title="Assobiar para chamar criaturas [Q]">🎵</button>
+          <button class="tc-btn tc-sub" id="tc-btn-crouch" title="Modo Furtivo / Agachar [Z]">🥷</button>
           <button class="tc-btn tc-mount" id="tc-btn-mount" title="Montar no Líder [R]">🐎</button>
           <button class="tc-btn tc-interact" id="tc-btn-interact" title="Interagir / Desafiar [F]">⚔️ F</button>
         </div>
@@ -61,6 +66,7 @@ export class TouchControlsUI {
     this.joyKnob = this.container.querySelector('#tc-joy-knob');
     this.interactBtn = this.container.querySelector('#tc-btn-interact');
     this.mountBtn = this.container.querySelector('#tc-btn-mount');
+    this.crouchBtn = this.container.querySelector('#tc-btn-crouch');
   }
 
   setInteractReady(ready) {
@@ -71,6 +77,11 @@ export class TouchControlsUI {
   setMountedState(mounted) {
     if (!this.mountBtn) return;
     this.mountBtn.classList.toggle('active', Boolean(mounted));
+  }
+
+  setCrouchState(crouching) {
+    if (!this.crouchBtn) return;
+    this.crouchBtn.classList.toggle('active', Boolean(crouching));
   }
 
   bindEvents() {
@@ -151,11 +162,19 @@ export class TouchControlsUI {
     this.joyZone.addEventListener('touchend', endJoy, { passive: false });
     this.joyZone.addEventListener('touchcancel', endJoy, { passive: false });
 
-    // Arrastar dedo no canvas para girar câmera no mobile
+    // Arrastar dedo no canvas para girar câmera e pinça de 2 dedos para zoom no mobile
     this.player.canvas.addEventListener(
       'touchstart',
       (e) => {
         if (!this.userEnabled || !this.modeAllows) return;
+        if (e.touches.length === 2) {
+          this.pinchDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          this.lookTouchId = null;
+          return;
+        }
         const t = e.changedTouches[0];
         if (!t) return;
         this.lookTouchId = t.identifier;
@@ -167,7 +186,18 @@ export class TouchControlsUI {
     this.player.canvas.addEventListener(
       'touchmove',
       (e) => {
-        if (!this.userEnabled || !this.modeAllows || this.lookTouchId === null) return;
+        if (!this.userEnabled || !this.modeAllows) return;
+        if (e.touches.length === 2 && this.pinchDist !== null) {
+          const nextDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          const diff = this.pinchDist - nextDist;
+          this.pinchDist = nextDist;
+          this.player.adjustZoom(diff * 0.018);
+          return;
+        }
+        if (this.lookTouchId === null) return;
         for (const t of e.changedTouches) {
           if (t.identifier === this.lookTouchId) {
             const dx = t.clientX - this.lastLookPos.x;
@@ -181,6 +211,9 @@ export class TouchControlsUI {
     );
 
     const endLook = (e) => {
+      if (e.touches.length < 2) {
+        this.pinchDist = null;
+      }
       for (const t of e.changedTouches) {
         if (t.identifier === this.lookTouchId) {
           this.lookTouchId = null;
@@ -251,6 +284,8 @@ export class TouchControlsUI {
     bindTap('#tc-btn-interact', this.onInteract);
     bindTap('#tc-btn-place', this.onSecondary);
     bindTap('#tc-btn-mount', this.onToggleMount);
+    bindTap('#tc-btn-whistle', this.onWhistle);
+    bindTap('#tc-btn-crouch', this.onToggleCrouch);
   }
 
   setEnabled(val) {

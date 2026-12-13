@@ -2,6 +2,7 @@ import { CREATURES_BY_ID, getCreatureDisplayName } from '../data/creatures.js';
 import { ELEMENTS, getTypeMultiplier, getEffectivenessLabel } from '../data/elements.js';
 import { ITEMS } from '../data/blocks.js';
 import { getCreaturePortrait, getItemIcon } from '../graphics/portraits.js';
+import { getColossoMove } from '../gameplay/colosso.js';
 import { soundEngine } from '../audio/soundEngine.js';
 import { computeCaptureChance } from '../gameplay/battleSystem.js';
 
@@ -26,6 +27,7 @@ export class BattleUI {
     this.callbacks = {
       onSelectMove: params.onSelectMove,
       onDefend: params.onDefend,
+      onActivateColosso: params.onActivateColosso,
       onUseItem: params.onUseItem,
       onSwitchCreature: params.onSwitchCreature,
       onFlee: params.onFlee
@@ -44,7 +46,10 @@ export class BattleUI {
   }
 
   setMenuLocked(val) {
-    this.locked = val;
+    this.locked = Boolean(val);
+    this.container.querySelectorAll('[data-bcmd]').forEach((btn) => {
+      btn.disabled = this.locked;
+    });
     if (this.latestState) {
       this.renderSubmenuOrMain();
     }
@@ -111,6 +116,10 @@ export class BattleUI {
       isBoss,
       isDoubleBoss,
       isTrainerBattle,
+      isRaidBattle,
+      raidStars = 0,
+      raidShield = 0,
+      raidShieldMax = 0,
       trainerName,
       trainerTitle,
       enemyTeamRemaining = 1,
@@ -136,15 +145,23 @@ export class BattleUI {
          </div>`
       : '';
 
+    const raidShieldHTML =
+      isRaidBattle && raidShieldMax > 0
+        ? `<div class="raid-shield-row">💎 Escudo de Cristal: ${Array.from({ length: raidShieldMax }, (_, i) =>
+            `<span class="rs-pip ${i < raidShield ? 'active' : 'broken'}">${i < raidShield ? '◆' : '◇'}</span>`
+          ).join('')}</div>`
+        : '';
+
     const enemyHeaderHTML = isBoss
       ? `
         <div class="boss-hp-banner">
           ${trainerSub}
-          <div class="bhb-title">${eEl.symbol} ${eDispName} ★${shinyBadge}</div>
+          <div class="bhb-title">${eEl.symbol} ${eDispName} ★${shinyBadge}${isRaidBattle ? ` <span class="shiny-pill">RAID ${raidStars}★</span>` : ''}</div>
           <div class="bhb-bar-frame">
             <div class="bhb-bar-fill" style="width:${eHpPct}%"></div>
           </div>
-          <div class="bhb-sub">${isDoubleBoss ? 'BATALHA 2vBOSS' : 'BOSS'} · Nv.${enemyCreature.level} · HP ${enemyCreature.hp}/${enemyCreature.maxHp} ${this.formatStatusBadge(enemyState)}</div>
+          ${raidShieldHTML}
+          <div class="bhb-sub">${isRaidBattle ? 'NINHO COLOSSO' : isDoubleBoss ? 'BATALHA 2vBOSS' : 'BOSS'} · Nv.${enemyCreature.level} · HP ${enemyCreature.hp}/${enemyCreature.maxHp} ${this.formatStatusBadge(enemyState)}</div>
         </div>
       `
       : `
@@ -185,8 +202,13 @@ export class BattleUI {
         const amuletTxt = pc.amuletId && ITEMS[pc.amuletId]
           ? `<span class="st-badge amulet">${ITEMS[pc.amuletId].name}</span>`
           : '';
+        const colossoTurns = playerStates[idx]?.colossoTurns || 0;
+        const colossoBadge =
+          colossoTurns > 0
+            ? `<span class="st-badge colosso">⚡ COLOSSO ${colossoTurns}t</span>`
+            : '';
         return `
-          <div class="battle-unit-card player-card ${activeTurnCls} ${pc.shiny ? 'shiny-card' : ''}">
+          <div class="battle-unit-card player-card ${activeTurnCls} ${colossoTurns > 0 ? 'colosso-card' : ''} ${pc.shiny ? 'shiny-card' : ''}">
             <div class="buc-header">
               <span class="buc-name">${pc.shiny ? '✦ ' : ''}${pc.evolved ? '✨ ' : ''}${pName}</span>
               <span class="buc-lv">Nv. ${pc.level}</span>
@@ -206,7 +228,7 @@ export class BattleUI {
                 </div>
               </div>
             </div>
-            <div class="buc-badges">${amuletTxt}${this.formatStatusBadge(playerStates[idx])}</div>
+            <div class="buc-badges">${colossoBadge}${amuletTxt}${this.formatStatusBadge(playerStates[idx])}</div>
           </div>
         `;
       })
@@ -271,37 +293,53 @@ export class BattleUI {
 
     const {
       playerCreatures = [],
+      playerStates = [],
       activeSlot = 0,
       enemyCreature,
       enemyState,
       isBoss,
       isTrainerBattle,
+      canColosso = false,
       weather
     } = this.latestState;
     const playerCreature = playerCreatures[activeSlot] || playerCreatures[0];
+    const pState = playerStates[activeSlot] || {};
     const pSp = CREATURES_BY_ID[playerCreature.speciesId];
     const eSp = CREATURES_BY_ID[enemyCreature.speciesId];
+    const isColossoActive = (pState.colossoTurns || 0) > 0;
+    const baseMoves =
+      Array.isArray(playerCreature.customMoves) && playerCreature.customMoves.length > 0
+        ? playerCreature.customMoves
+        : pSp.moves;
 
     if (this.currentSubmenu === 'moves') {
       host.innerHTML = `
         <div class="battle-submenu moves-wrap">
+          ${
+            canColosso && !isColossoActive
+              ? `<button class="colosso-btn" id="btn-activate-colosso">
+                   ⚡ ATIVAR FORMA COLOSSO (3 turnos · +50% HP · Golpes Colosso)
+                 </button>`
+              : ''
+          }
           <div class="moves-grid">
-            ${pSp.moves
-              .map((m, idx) => {
+            ${baseMoves
+              .map((rawMove, idx) => {
+                const m = isColossoActive ? getColossoMove(rawMove, pSp.element) : rawMove;
                 const el = ELEMENTS[m.element];
                 const mult = m.category === 'attack' ? getTypeMultiplier(m.element, eSp.element) : 1.0;
                 const eff = getEffectivenessLabel(mult);
                 const weatherBoosted =
                   m.category === 'attack' && weather?.boostedElements?.includes(m.element);
-                const noEp = playerCreature.ep < m.epCost;
+                const noEp = !isColossoActive && playerCreature.ep < m.epCost;
                 return `
-                  <button class="move-btn" data-move="${idx}" ${noEp ? 'disabled' : ''} style="border-left:4px solid ${el.color}">
+                  <button class="move-btn ${isColossoActive ? 'colosso-move' : ''}" data-move="${idx}" ${noEp ? 'disabled' : ''} style="border-left:4px solid ${el.color}">
                     <div class="mv-top">
                       <span class="mv-name">${el.symbol} ${m.name}</span>
-                      <span class="mv-cost">${m.epCost > 0 ? `${m.epCost} EP` : `+${m.epGain || 18} EP`}</span>
+                      <span class="mv-cost">${isColossoActive ? 'COLOSSO' : m.epCost > 0 ? `${m.epCost} EP` : `+${m.epGain || 18} EP`}</span>
                     </div>
                     <div class="mv-bottom">
-                      <span>${m.power > 0 ? `Poder ${m.power}` : m.category === 'heal' ? 'Cura HP' : 'Suporte'}${
+                      <span>${isColossoActive ? `${m.power > 0 ? `Poder ${m.power} · ` : ''}${m.description}` : m.power > 0 ? `Poder ${m.power}` : m.category === 'heal' ? 'Cura HP' : 'Suporte'}${
                         weatherBoosted ? ` · <em style="color:${weather.color}">${weather.icon} +15%</em>` : ''
                       }</span>
                       ${eff.text ? `<span class="mv-eff ${eff.tag}">${eff.text}</span>` : ''}
@@ -316,6 +354,16 @@ export class BattleUI {
           </button>
         </div>
       `;
+
+      const colBtn = host.querySelector('#btn-activate-colosso');
+      if (colBtn) {
+        colBtn.addEventListener('click', (e) => {
+          e.currentTarget.blur();
+          soundEngine.playClick();
+          this.currentSubmenu = null;
+          this.callbacks.onActivateColosso?.();
+        });
+      }
 
       host.querySelectorAll('[data-move]').forEach((btn) => {
         btn.addEventListener('click', () => {

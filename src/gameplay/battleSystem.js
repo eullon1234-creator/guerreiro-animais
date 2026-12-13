@@ -8,10 +8,13 @@ import {
   animateCreature,
   createOrbMesh,
   createNpcVoxelMesh,
-  animateNpc
+  animateNpc,
+  createPlayerVoxelMesh,
+  animatePlayerAvatar
 } from '../creatures/creatureModels.js';
+import { getColossoMove } from './colosso.js';
 import { soundEngine } from '../audio/soundEngine.js';
-import { vibrate } from './settings.js';
+import { vibrate, loadSettings } from './settings.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -32,13 +35,14 @@ export function computeCaptureChance(enemyCreature, enemyState, item, isBoss = f
  * Clima Dinâmico (+15% dano) e feedback tátil (vibração mobile).
  */
 export class BattleSystem {
-  constructor({ scene, camera, world, particles, gameState, battleUI, onBattleEnd }) {
+  constructor({ scene, camera, world, particles, gameState, battleUI, onWeatherChange, onBattleEnd }) {
     this.scene = scene;
     this.camera = camera;
     this.world = world;
     this.particles = particles;
     this.gameState = gameState;
     this.battleUI = battleUI;
+    this.onWeatherChange = onWeatherChange;
     this.onBattleEnd = onBattleEnd;
 
     this.active = false;
@@ -53,10 +57,18 @@ export class BattleSystem {
 
     this.enemyActor = null;
     this.trainerNpcMesh = null;
+    this.playerTrainerRig = null;
+    this.playerTrainerPos = new THREE.Vector3();
+    this.throwTimer = 0;
     this.wildEntity = null;
     this.trainerEntity = null;
     this.isTrainerBattle = false;
     this.isBoss = false;
+    this.isRaidBattle = false;
+    this.raidEncounter = null;
+    this.raidShield = 0;
+    this.raidShieldMax = 0;
+    this.colossoUsed = false;
     this.enemyTeam = [];
     this.enemyTeamIdx = 0;
     this.enemyInstance = null;
@@ -69,8 +81,16 @@ export class BattleSystem {
 
     this.orbMesh = null;
     this.statusTickTimer = 0;
+    this.battleAnimTime = 0;
+    this.cameraMode = 'idle';
+    this.camLerpSpeed = 6;
+    this.camShake = 0;
     this.camPos = new THREE.Vector3();
     this.camLook = new THREE.Vector3();
+    this.baseCamPos = new THREE.Vector3();
+    this.baseCamLook = new THREE.Vector3();
+    this.battleDir = new THREE.Vector3(0, 0, -1);
+    this.battleRight = new THREE.Vector3(1, 0, 0);
   }
 
   startBattle(encounter, options = {}) {
@@ -81,23 +101,46 @@ export class BattleSystem {
       alive = this.gameState.getAliveIndices();
     }
 
-    const isTrainer = Boolean(encounter?.def?.team || options?.trainerEntity);
+    const isRaid = Boolean(options?.raidEncounter);
+    const isTrainer = !isRaid && Boolean(encounter?.def?.team || options?.trainerEntity);
     const trainerEntity = isTrainer ? (options?.trainerEntity || encounter) : null;
-    const wildEntity = isTrainer ? null : (options?.wildEntity || encounter);
+    const wildEntity = !isTrainer && !isRaid ? (options?.wildEntity || encounter) : null;
 
     this.active = true;
     this.busy = false;
     this.isTrainerBattle = isTrainer;
+    this.isRaidBattle = isRaid;
+    this.raidEncounter = options?.raidEncounter || null;
+    this.raidShield = this.raidEncounter ? this.raidEncounter.shieldMax : 0;
+    this.raidShieldMax = this.raidShield;
+    this.colossoUsed = false;
     this.trainerEntity = trainerEntity;
     this.wildEntity = wildEntity;
     this.weather = options?.weather || null;
-    this.isBoss = isTrainer ? Boolean(trainerEntity.def.isSecretBoss) : Boolean(wildEntity?.isBoss);
-    this.isDoubleBoss = Boolean(this.isBoss && alive.length >= 2);
+    this.isBoss = isRaid
+      ? true
+      : isTrainer
+        ? Boolean(trainerEntity.def.isSecretBoss)
+        : Boolean(wildEntity?.isBoss);
+    this.isDoubleBoss = Boolean((this.isBoss || this.isRaidBattle) && alive.length >= 2);
     this.playerIndices = this.isDoubleBoss ? [alive[0], alive[1]] : [alive[0]];
     this.activeTurnSlot = 0;
     this.queuedAllyActions = [];
 
-    if (isTrainer) {
+    if (isRaid) {
+      const rEnc = this.raidEncounter;
+      const inst = createCreatureInstance(
+        rEnc.speciesId,
+        rEnc.level,
+        rEnc.stars >= 4,
+        Boolean(rEnc.shiny)
+      );
+      inst.maxHp = Math.round(inst.maxHp * (1.35 + rEnc.stars * 0.12));
+      inst.hp = inst.maxHp;
+      this.enemyTeam = [inst];
+      this.enemyTeamIdx = 0;
+      this.enemyInstance = inst;
+    } else if (isTrainer) {
       this.enemyTeam = trainerEntity.def.team.map((spec) => {
         const inst = createCreatureInstance(
           spec.speciesId,
@@ -140,7 +183,11 @@ export class BattleSystem {
     this.playerStates = this.playerIndices.map(() => this.createCombatBuffState());
     this.enemyState = this.createCombatBuffState();
 
-    const rawAnchor = isTrainer ? trainerEntity.pos : wildEntity.pos;
+    const rawAnchor = isRaid
+      ? { x: this.raidEncounter.den.x + 0.5, y: this.world.getSurfaceHeight(this.raidEncounter.den.x, this.raidEncounter.den.z), z: this.raidEncounter.den.z + 0.5 }
+      : isTrainer
+        ? trainerEntity.pos
+        : wildEntity.pos;
     const basePos = new THREE.Vector3(rawAnchor.x, rawAnchor.y ?? 9, rawAnchor.z);
     const eX = basePos.x;
     const eZ = basePos.z;
@@ -252,6 +299,23 @@ export class BattleSystem {
       .lerp(this.enemyPos, 0.54)
       .add(new THREE.Vector3(0, this.isBoss ? 0.9 : 0.65, 0));
 
+    this.battleDir.copy(dir);
+    this.battleRight.copy(rightVec);
+    this.baseCamPos.copy(this.camPos);
+    this.baseCamLook.copy(this.camLook);
+    this.battleAnimTime = 0;
+    this.camShake = 0;
+
+    // Treinador Jogador visível na arena atrás da criatura aliada
+    const tx = Math.max(3, Math.min(92, mainPPos.x - dir.x * 2.15 - rightVec.x * 1.15));
+    const tz = Math.max(3, Math.min(92, mainPPos.z - dir.z * 2.15 - rightVec.z * 1.15));
+    const ty = this.world.getSurfaceHeight(tx, tz);
+    this.playerTrainerPos.set(tx, ty, tz);
+    this.playerTrainerRig = createPlayerVoxelMesh();
+    this.playerTrainerRig.root.position.copy(this.playerTrainerPos);
+    this.playerTrainerRig.root.lookAt(this.enemyPos.x, ty, this.enemyPos.z);
+    this.arenaGroup.add(this.playerTrainerRig.root);
+
     soundEngine.playBattleStart();
     vibrate(25);
 
@@ -259,7 +323,9 @@ export class BattleSystem {
     const eName = getCreatureDisplayName(this.enemyInstance);
 
     let startLog = `Um ${eName}${this.enemyInstance.shiny ? ' ✦ Luminoso' : ''} selvagem (Nv.${this.enemyInstance.level}) apareceu! Vai, ${p0Name}!`;
-    if (isTrainer) {
+    if (isRaid) {
+      startLog = `💎 RAID ${this.raidEncounter.stars}★! ${eName} Colosso emergiu do Ninho de Cristal!`;
+    } else if (isTrainer) {
       startLog = `${trainerEntity.def.name}: "${trainerEntity.def.introQuote}" (${eName} entrou!)`;
     } else if (this.isDoubleBoss) {
       const p1Name = getCreatureDisplayName(this.getPlayerCreature(1));
@@ -268,14 +334,137 @@ export class BattleSystem {
       startLog = `Encontro Raro! ${eName} bloqueia o Altar Vulcânico!`;
     }
 
+    const fastCam = Boolean(loadSettings()?.fastBattleCamera);
     this.battleUI.show({
-      ...this.buildUIPayload(startLog, false),
+      ...this.buildUIPayload(startLog, !fastCam),
       onSelectMove: (moveIdx) => this.handlePlayerMove(moveIdx),
       onDefend: () => this.handleDefend(),
+      onActivateColosso: () => this.handleActivateColosso(),
       onUseItem: (itemId) => this.handlePlayerItem(itemId),
       onSwitchCreature: (partyIdx) => this.handleSwitchCreature(partyIdx),
       onFlee: () => this.handleFlee()
     });
+
+    if (fastCam) {
+      this.setCameraShot('idle');
+    } else {
+      this.playBattleIntro();
+    }
+  }
+
+  setCameraShot(shotMode, { slot = 0, shake = 0 } = {}) {
+    this.cameraMode = shotMode;
+    this.camShake = Math.max(this.camShake, shake);
+
+    const pPos = this.playerPositions[slot] || this.playerPositions[0] || this.enemyPos;
+    const ePos = this.enemyPos || pPos;
+    const dir = this.battleDir;
+    const right = this.battleRight;
+
+    const clampGround = (pos, minHeight = 1.1) => {
+      const g = this.world.getSurfaceHeight(pos.x, pos.z);
+      if (pos.y < g + minHeight) pos.y = g + minHeight;
+      return pos;
+    };
+
+    if (shotMode === 'enemy_intro') {
+      this.camLerpSpeed = 10;
+      this.camPos
+        .copy(ePos)
+        .addScaledVector(dir, -3.5)
+        .addScaledVector(right, 1.5)
+        .add(new THREE.Vector3(0, 1.8, 0));
+      clampGround(this.camPos, 1.2);
+      this.camLook.copy(ePos).add(new THREE.Vector3(0, 1.0, 0));
+    } else if (shotMode === 'trainer_throw') {
+      this.camLerpSpeed = 8;
+      this.camPos
+        .copy(this.playerTrainerPos)
+        .addScaledVector(dir, -2.6)
+        .addScaledVector(right, -1.3)
+        .add(new THREE.Vector3(0, 2.0, 0));
+      clampGround(this.camPos, 1.2);
+      this.camLook.copy(pPos).lerp(ePos, 0.35).add(new THREE.Vector3(0, 0.85, 0));
+    } else if (shotMode === 'attack_player') {
+      this.camLerpSpeed = 9.5;
+      this.camPos
+        .copy(pPos)
+        .addScaledVector(dir, -2.9)
+        .addScaledVector(right, 1.75)
+        .add(new THREE.Vector3(0, 1.75, 0));
+      clampGround(this.camPos, 1.1);
+      this.camLook.copy(ePos).add(new THREE.Vector3(0, 0.85, 0));
+    } else if (shotMode === 'impact_enemy') {
+      this.camLerpSpeed = 12;
+      this.camPos
+        .copy(ePos)
+        .addScaledVector(dir, -3.4)
+        .addScaledVector(right, -1.6)
+        .add(new THREE.Vector3(0, 1.85, 0));
+      clampGround(this.camPos, 1.1);
+      this.camLook.copy(ePos).add(new THREE.Vector3(0, 0.9, 0));
+    } else if (shotMode === 'attack_enemy') {
+      this.camLerpSpeed = 9.5;
+      this.camPos
+        .copy(ePos)
+        .addScaledVector(dir, -3.2)
+        .addScaledVector(right, 1.8)
+        .add(new THREE.Vector3(0, 2.0, 0));
+      clampGround(this.camPos, 1.1);
+      this.camLook.copy(pPos).add(new THREE.Vector3(0, 0.7, 0));
+    } else if (shotMode === 'impact_player') {
+      this.camLerpSpeed = 12;
+      this.camPos
+        .copy(pPos)
+        .addScaledVector(dir, 2.8)
+        .addScaledVector(right, 1.7)
+        .add(new THREE.Vector3(0, 1.65, 0));
+      clampGround(this.camPos, 1.1);
+      this.camLook.copy(pPos).add(new THREE.Vector3(0, 0.75, 0));
+    } else if (shotMode === 'capture') {
+      this.camLerpSpeed = 8.5;
+      this.camPos
+        .copy(ePos)
+        .addScaledVector(dir, -2.5)
+        .addScaledVector(right, 0.9)
+        .add(new THREE.Vector3(0, 1.1, 0));
+      clampGround(this.camPos, 0.75);
+      this.camLook.copy(ePos).add(new THREE.Vector3(0, 0.55, 0));
+    } else if (shotMode === 'colosso') {
+      this.camLerpSpeed = 7.5;
+      this.camPos
+        .copy(pPos)
+        .addScaledVector(dir, 3.8)
+        .addScaledVector(right, 2.4)
+        .add(new THREE.Vector3(0, 0.9, 0));
+      clampGround(this.camPos, 0.7);
+      this.camLook.copy(pPos).add(new THREE.Vector3(0, 2.1, 0));
+    } else {
+      this.camLerpSpeed = 5.5;
+      this.camPos.copy(this.baseCamPos);
+      this.camLook.copy(this.baseCamLook);
+    }
+  }
+
+  async playBattleIntro() {
+    this.busy = true;
+    this.setCameraShot('enemy_intro');
+    await sleep(420);
+    if (!this.active) return;
+
+    this.throwTimer = 0.55;
+    soundEngine.playOrbThrow();
+    this.setCameraShot('trainer_throw');
+    await sleep(440);
+    if (!this.active) return;
+
+    this.setCameraShot('idle');
+    this.busy = false;
+    this.battleUI.setMenuLocked(false);
+  }
+
+  canUseColosso() {
+    return Boolean(!this.colossoUsed && (this.isBoss || this.isRaidBattle || this.isTrainerBattle));
   }
 
   buildUIPayload(logText, lockMenu = this.busy) {
@@ -288,6 +477,11 @@ export class BattleSystem {
       isBoss: this.isBoss,
       isDoubleBoss: this.isDoubleBoss,
       isTrainerBattle: this.isTrainerBattle,
+      isRaidBattle: this.isRaidBattle,
+      raidStars: this.raidEncounter?.stars || 0,
+      raidShield: this.raidShield,
+      raidShieldMax: this.raidShieldMax,
+      canColosso: this.canUseColosso(),
       trainerName: this.trainerEntity?.def?.name || '',
       trainerTitle: this.trainerEntity?.def?.title || '',
       enemyTeamRemaining: Math.max(0, this.enemyTeam.length - this.enemyTeamIdx),
@@ -306,6 +500,9 @@ export class BattleSystem {
       accMult: 1.0,
       shield: false,
       status: null,
+      colossoTurns: 0,
+      colossoBaseMaxHp: 0,
+      baseScale: 0.98,
       animState: 'idle',
       animTime: 0
     };
@@ -336,7 +533,7 @@ export class BattleSystem {
     if (this.enemyActor) {
       this.arenaGroup.remove(this.enemyActor.root);
     }
-    const scale = this.isBoss ? 1.4 : 1.02;
+    const scale = this.isRaidBattle ? 1.95 : this.isBoss ? 1.4 : 1.02;
     const rig = createCreatureMesh(
       this.enemyInstance.speciesId,
       scale,
@@ -374,6 +571,62 @@ export class BattleSystem {
     this.battleUI.update(this.buildUIPayload(logText, lockMenu));
   }
 
+  getMovesForCreature(creature) {
+    if (!creature) return [];
+    if (Array.isArray(creature.customMoves) && creature.customMoves.length > 0) {
+      return creature.customMoves;
+    }
+    return CREATURES_BY_ID[creature.speciesId]?.moves || [];
+  }
+
+  async handleActivateColosso() {
+    if (!this.active || this.busy || !this.canUseColosso()) return;
+    const slot = this.activeTurnSlot;
+    const c = this.getPlayerCreature(slot);
+    const st = this.playerStates[slot];
+    const rig = this.playerActors[slot];
+    if (!c || !st || !rig) return;
+
+    this.busy = true;
+    this.battleUI.setMenuLocked(true);
+    this.colossoUsed = true;
+    st.colossoTurns = 3;
+    st.colossoBaseMaxHp = c.maxHp;
+    st.baseScale = rig.root.scale.x || 0.98;
+
+    c.maxHp = Math.round(c.maxHp * 1.5);
+    c.hp = Math.round(c.hp * 1.5);
+    rig.root.scale.setScalar(2.15);
+
+    soundEngine.playColosso();
+    vibrate([30, 40, 60]);
+    this.setCameraShot('colosso', { slot, shake: 0.24 });
+    this.particles.emitLevelUp(this.playerPositions[slot]);
+    this.spawnFloatingText(this.playerPositions[slot], 'FORMA COLOSSO!', 'super');
+    this.syncUI(`⚡ ${getCreatureDisplayName(c)} ativou a FORMA COLOSSO por 3 turnos! (+50% HP!)`);
+    await sleep(780);
+
+    this.setCameraShot('idle');
+    this.busy = false;
+    this.syncUI(`Escolha o Golpe Colosso de ${getCreatureDisplayName(c)}!`, false);
+  }
+
+  revertColosso(slot) {
+    const c = this.getPlayerCreature(slot);
+    const st = this.playerStates[slot];
+    const rig = this.playerActors[slot];
+    if (!c || !st || st.colossoTurns <= 0 && !st.colossoBaseMaxHp) return;
+    if (st.colossoBaseMaxHp > 0) {
+      c.maxHp = st.colossoBaseMaxHp;
+      c.hp = c.hp <= 0 ? 0 : Math.max(1, Math.min(c.maxHp, Math.round(c.hp / 1.5)));
+      st.colossoBaseMaxHp = 0;
+    }
+    st.colossoTurns = 0;
+    if (rig) {
+      rig.root.scale.setScalar(st.baseScale || 0.98);
+    }
+  }
+
   async handlePlayerMove(moveIdx) {
     if (!this.active || this.busy) return;
     const slot = this.activeTurnSlot;
@@ -381,10 +634,13 @@ export class BattleSystem {
     if (!pCreature || pCreature.hp <= 0) return;
 
     const pSpecies = CREATURES_BY_ID[pCreature.speciesId];
-    const move = pSpecies.moves[moveIdx];
-    if (!move) return;
+    const baseMove = this.getMovesForCreature(pCreature)[moveIdx];
+    if (!baseMove) return;
 
-    if (pCreature.ep < move.epCost) {
+    const isColosso = (this.playerStates[slot]?.colossoTurns || 0) > 0;
+    const move = isColosso ? getColossoMove(baseMove, pSpecies.element) : baseMove;
+
+    if (!isColosso && pCreature.ep < move.epCost) {
       this.syncUI('Energia insuficiente! Use um golpe básico (+18 EP), Defender (+30 EP) ou Poção de Energia.', false);
       return;
     }
@@ -526,12 +782,14 @@ export class BattleSystem {
     attacker.ep = Math.max(0, attacker.ep - move.epCost);
     if (move.epGain) attacker.ep = Math.min(attacker.maxEp, attacker.ep + move.epGain);
 
+    const fastCam = Boolean(loadSettings()?.fastBattleCamera);
+    if (!fastCam) this.setCameraShot('attack_player', { slot });
     this.syncUI(`${attName} usou ${move.name}!`);
     attState.animState = 'attack';
     attState.animTime = 0;
     soundEngine.playAttack(move.element);
     this.particles.emitElementBurst(attOrigin, defTarget, move.element);
-    await sleep(460);
+    await sleep(fastCam ? 320 : 460);
     attState.animState = 'idle';
 
     if (Math.random() > attState.accMult) {
@@ -585,6 +843,7 @@ export class BattleSystem {
     const comboMult = applyCombo ? 1.25 : 1.0;
     const shieldMult = defState.shield ? 0.5 : 1.0;
     if (defState.shield) defState.shield = false;
+    const raidArmorMult = this.isRaidBattle && this.raidShield > 0 ? 0.45 : 1.0;
 
     const atkVal = attacker.atk * attState.atkMult;
     const defVal = Math.max(6, defender.def * defState.defMult);
@@ -599,14 +858,58 @@ export class BattleSystem {
       poisonBonus *
       comboMult *
       shieldMult *
+      raidArmorMult *
       randFactor;
 
     const damage = Math.max(4, Math.round(rawDamage));
     defender.hp = Math.max(0, defender.hp - damage);
 
+    if (this.isRaidBattle && this.raidShield > 0) {
+      const breakHits = move.isColossoMove ? 2 : 1;
+      this.raidShield = Math.max(0, this.raidShield - breakHits);
+      if (this.raidShield === 0) {
+        defState.defMult = Math.max(0.55, defState.defMult - 0.35);
+        this.camShake = Math.max(this.camShake, 0.28);
+        this.spawnFloatingText(defTarget, 'ESCUDO QUEBRADO!', 'super');
+      }
+    }
+
+    if (move.isColossoMove && move.colossoConfig) {
+      const cfg = move.colossoConfig;
+      if (cfg.weatherId && this.onWeatherChange) {
+        const nextW = this.onWeatherChange(cfg.weatherId);
+        if (nextW) this.weather = nextW;
+      }
+      if (cfg.healTeamPct) {
+        for (let i = 0; i < this.playerIndices.length; i++) {
+          const ally = this.getPlayerCreature(i);
+          if (ally && ally.hp > 0) {
+            const heal = Math.max(10, Math.round(ally.maxHp * cfg.healTeamPct));
+            ally.hp = Math.min(ally.maxHp, ally.hp + heal);
+            this.spawnFloatingText(this.playerPositions[i], `+${heal} HP`, 'heal');
+          }
+        }
+      }
+      if (cfg.statBuff) {
+        for (let i = 0; i < this.playerIndices.length; i++) {
+          const st = this.playerStates[i];
+          if (!st) continue;
+          if (cfg.statBuff.stat === 'def') st.defMult = Math.min(2.0, st.defMult + cfg.statBuff.amount);
+          if (cfg.statBuff.stat === 'spd') st.spdMult = Math.min(2.0, st.spdMult + cfg.statBuff.amount);
+          if (cfg.statBuff.stat === 'atk') st.atkMult = Math.min(2.0, st.atkMult + cfg.statBuff.amount);
+        }
+      }
+      if (cfg.debuffEnemy) {
+        defState.defMult = Math.max(0.5, defState.defMult - cfg.debuffEnemy.amount);
+      }
+    }
+
     defState.animState = 'hit';
     defState.animTime = 0;
     soundEngine.playHit(mult);
+    if (!fastCam) {
+      this.setCameraShot('impact_enemy', { shake: crit > 1.1 || mult > 1.05 ? 0.22 : 0.12 });
+    }
     if (crit > 1.1 || mult > 1.05) vibrate(25);
 
     const eff = getEffectivenessLabel(mult);
@@ -623,8 +926,9 @@ export class BattleSystem {
     const critTxt = crit > 1.1 ? ' Acerto Crítico!' : '';
     const effTxt = eff.text ? ` ${eff.text}` : '';
     this.syncUI(`${attName} causou ${damage} de dano!${effTxt}${critTxt}${weatherTxt}${comboTxt}`);
-    await sleep(540);
+    await sleep(fastCam ? 360 : 540);
     defState.animState = 'idle';
+    this.setCameraShot('idle');
 
     if (defender.hp > 0 && move.statusEffect && !defState.status) {
       if (Math.random() < move.statusEffect.chance) {
@@ -674,6 +978,8 @@ export class BattleSystem {
       ? aliveSlots
       : [aliveSlots[Math.floor(Math.random() * aliveSlots.length)]];
 
+    const fastCam = Boolean(loadSettings()?.fastBattleCamera);
+    if (!fastCam) this.setCameraShot('attack_enemy');
     this.syncUI(`${attName} usou ${move.name}!`);
     attState.animState = 'attack';
     attState.animTime = 0;
@@ -681,7 +987,7 @@ export class BattleSystem {
     for (const ts of targetSlots) {
       this.particles.emitElementBurst(this.enemyPos, this.playerPositions[ts], move.element);
     }
-    await sleep(460);
+    await sleep(fastCam ? 320 : 460);
     attState.animState = 'idle';
 
     if (Math.random() > attState.accMult) {
@@ -761,13 +1067,17 @@ export class BattleSystem {
       defState.animState = 'hit';
       defState.animTime = 0;
       soundEngine.playHit(mult);
+      if (!fastCam) {
+        this.setCameraShot('impact_player', { slot: ts, shake: mult > 1.05 ? 0.2 : 0.1 });
+      }
       vibrate(20);
       this.spawnFloatingText(this.playerPositions[ts], `-${damage}`, 'damage');
 
       const eff = getEffectivenessLabel(mult);
       this.syncUI(`${attName} acertou ${defName} (-${damage} HP)!${eff.text ? ` ${eff.text}` : ''}`);
-      await sleep(500);
+      await sleep(fastCam ? 340 : 500);
       defState.animState = 'idle';
+      this.setCameraShot('idle');
 
       if (defender.hp > 0 && move.statusEffect && !defState.status) {
         if (Math.random() < move.statusEffect.chance) {
@@ -821,6 +1131,21 @@ export class BattleSystem {
     }
 
     if (this.active) {
+      for (let i = 0; i < this.playerIndices.length; i++) {
+        const st = this.playerStates[i];
+        const c = this.getPlayerCreature(i);
+        if (st && st.colossoTurns > 0) {
+          st.colossoTurns -= 1;
+          if (st.colossoTurns <= 0) {
+            this.revertColosso(i);
+            if (c && c.hp > 0) {
+              this.syncUI(`${getCreatureDisplayName(c)} voltou ao tamanho normal.`);
+              await sleep(550);
+            }
+          }
+        }
+      }
+
       if (this.getPlayerCreature(0)?.hp <= 0 && this.playerIndices.length > 1) {
         this.activeTurnSlot = 1;
       } else {
@@ -910,17 +1235,21 @@ export class BattleSystem {
     }
   }
 
-  async attemptCapture(item) {
-    this.gameState.consumeItem(item.id, 1);
+  async attemptCapture(item, freeRaidThrow = false) {
+    if (!freeRaidThrow) {
+      this.gameState.consumeItem(item.id, 1);
+    }
     const eCreature = this.enemyInstance;
     const eSpecies = CREATURES_BY_ID[eCreature.speciesId];
     const orbTier = item.orbTier || (item.id === 'orb_gold' ? 'gold' : 'common');
 
     this.syncUI(`Você lançou ${item.name} em ${eSpecies.name}!`);
+    this.throwTimer = 0.55;
     soundEngine.playOrbThrow();
+    this.setCameraShot('capture');
 
     const orb = createOrbMesh(orbTier, 0.36);
-    const startPos = this.playerPositions[0].clone().add(new THREE.Vector3(0, 1.3, 0));
+    const startPos = this.playerTrainerPos.clone().add(new THREE.Vector3(0, 1.35, 0));
     orb.position.copy(startPos);
     this.arenaGroup.add(orb);
     this.orbMesh = orb;
@@ -936,7 +1265,9 @@ export class BattleSystem {
 
     this.particles.emitCaptureRings(this.enemyPos, false);
 
-    const chance = computeCaptureChance(eCreature, this.enemyState, item, this.isBoss);
+    const chance = freeRaidThrow
+      ? 0.95
+      : computeCaptureChance(eCreature, this.enemyState, item, this.isBoss);
     const success = Math.random() < chance;
     const shakes = success ? 3 : Math.random() < 0.5 ? 2 : 1;
 
@@ -973,9 +1304,15 @@ export class BattleSystem {
       soundEngine.playCaptureFail();
       this.arenaGroup.remove(orb);
       this.orbMesh = null;
+      this.setCameraShot('idle');
       this.spawnFloatingText(this.enemyPos, 'ESCAPOU!', 'status');
       this.syncUI(`Oh não! ${eSpecies.name} escapou do Orbe-Totem!`);
       await sleep(800);
+
+      if (freeRaidThrow) {
+        await this.handleVictory(false, 'party');
+        return;
+      }
 
       const enemyMove = this.chooseEnemyMove(eCreature, eSpecies);
       await this.executeEnemyAttack(enemyMove);
@@ -992,6 +1329,7 @@ export class BattleSystem {
     this.busy = true;
     this.battleUI.setMenuLocked(true);
     const slot = this.activeTurnSlot;
+    this.revertColosso(slot);
     this.playerIndices[slot] = newPartyIdx;
     this.playerStates[slot] = this.createCombatBuffState();
     this.spawnPlayerActor(slot);
@@ -1023,6 +1361,7 @@ export class BattleSystem {
   }
 
   async handlePlayerCreatureFainted(slot) {
+    this.revertColosso(slot);
     const fallenName = getCreatureDisplayName(this.getPlayerCreature(slot));
     this.syncUI(`${fallenName} foi derrotado!`);
     if (this.playerActors[slot]) this.playerActors[slot].root.visible = false;
@@ -1050,27 +1389,57 @@ export class BattleSystem {
     }
   }
 
+  grantPartyXp(baseXp, messages = [], celebrateActive = false) {
+    const reserveXp = Math.max(5, Math.round(baseXp * 0.5));
+    for (let idx = 0; idx < this.gameState.party.length; idx++) {
+      const c = this.gameState.party[idx];
+      if (!c || c.hp <= 0) continue;
+      const activeSlot = this.playerIndices.indexOf(idx);
+      const isField = activeSlot !== -1;
+      const gained = isField ? baseXp : reserveXp;
+
+      if (isField && celebrateActive && this.playerStates[activeSlot]) {
+        this.playerStates[activeSlot].animState = 'celebrate';
+      }
+
+      const { leveledUp, evolvedTo } = this.gameState.grantXp(c, gained);
+      if (leveledUp > 0) {
+        soundEngine.playLevelUp();
+        if (isField) {
+          this.particles.emitLevelUp(this.playerPositions[activeSlot]);
+        }
+        messages.push(
+          `${isField ? '' : '⭐ '}${getCreatureDisplayName(c)} subiu para o Nv.${c.level}!`
+        );
+      }
+      if (evolvedTo) {
+        soundEngine.playEvolution();
+        if (isField) this.spawnPlayerActor(activeSlot);
+        messages.push(`INCRÍVEL! Evoluiu para ${evolvedTo}!`);
+      }
+    }
+  }
+
   async handleEnemyDefeated(wasCaptured, storageDest = 'party') {
+    if (!wasCaptured && this.isRaidBattle) {
+      this.syncUI(`💎 Boss da Raid derrotado! Lance um Orbe-Totem para capturá-lo!`);
+      await sleep(650);
+      await this.attemptCapture(ITEMS.orb_gold, true);
+      return;
+    }
+
     if (!wasCaptured && this.isTrainerBattle && this.enemyTeamIdx + 1 < this.enemyTeam.length) {
       const defeatedName = getCreatureDisplayName(this.enemyInstance);
       const koXp = Math.round(24 + this.enemyInstance.level * 7);
+      const koMsgs = [];
+      this.grantPartyXp(koXp, koMsgs, false);
 
-      for (let i = 0; i < this.playerIndices.length; i++) {
-        const c = this.getPlayerCreature(i);
-        if (!c || c.hp <= 0) continue;
-        const { leveledUp, evolvedTo } = this.gameState.grantXp(c, koXp);
-        if (leveledUp > 0) {
-          soundEngine.playLevelUp();
-          this.particles.emitLevelUp(this.playerPositions[i]);
-        }
-        if (evolvedTo) {
-          soundEngine.playEvolution();
-          this.spawnPlayerActor(i);
-        }
-      }
-
-      this.syncUI(`${defeatedName} foi derrotado! (+${koXp} XP)`);
+      this.syncUI(`${defeatedName} foi derrotado! (+${koXp} XP / 50% Equipe)`);
       await sleep(750);
+      for (const m of koMsgs) {
+        this.syncUI(m);
+        await sleep(550);
+      }
 
       this.enemyTeamIdx += 1;
       this.enemyInstance = this.enemyTeam[this.enemyTeamIdx];
@@ -1090,33 +1459,37 @@ export class BattleSystem {
   async handleVictory(wasCaptured, storageDest = 'party') {
     const eName = getCreatureDisplayName(this.enemyInstance);
     const trainerBonus = this.isTrainerBattle ? (this.trainerEntity.def.xpBonus || 70) : 0;
-    const xpReward =
-      Math.round((26 + this.enemyInstance.level * 9) * (this.isBoss ? 2.1 : 1.0)) + trainerBonus;
+    const raidBonus = this.isRaidBattle ? 45 + (this.raidEncounter?.stars || 2) * 20 : 0;
+    const campBonus = this.gameState.campBuff?.expiresAt > Date.now() ? 1.25 : 1.0;
+    const xpReward = Math.round(
+      ((26 + this.enemyInstance.level * 9) * (this.isBoss ? 2.1 : 1.0) + trainerBonus + raidBonus) *
+        campBonus
+    );
 
     this.gameState.battlesWon += 1;
-    if (!this.isTrainerBattle && this.wildEntity?.isBoss) {
+    if (!this.isTrainerBattle && !this.isRaidBattle && this.wildEntity?.isBoss) {
       this.gameState.questFlags.defeatedBoss = true;
     }
 
     const messages = [];
-    for (let i = 0; i < this.playerIndices.length; i++) {
-      const c = this.getPlayerCreature(i);
-      if (!c || c.hp <= 0) continue;
-      if (this.playerStates[i]) this.playerStates[i].animState = 'celebrate';
-      const { leveledUp, evolvedTo } = this.gameState.grantXp(c, xpReward);
-      if (leveledUp > 0) {
-        soundEngine.playLevelUp();
-        this.particles.emitLevelUp(this.playerPositions[i]);
-        messages.push(`${getCreatureDisplayName(c)} subiu para o Nv.${c.level}!`);
-      }
-      if (evolvedTo) {
-        soundEngine.playEvolution();
-        this.spawnPlayerActor(i);
-        messages.push(`INCRÍVEL! Evoluiu para ${evolvedTo}!`);
-      }
-    }
+    this.grantPartyXp(xpReward, messages, true);
 
-    if (this.isTrainerBattle && this.trainerEntity?.isTowerWave) {
+    if (this.isRaidBattle && this.raidEncounter) {
+      const rewardNames = [];
+      for (const rw of this.raidEncounter.rewards || []) {
+        this.gameState.addItem(rw.itemId, rw.qty);
+        const it = ITEMS[rw.itemId];
+        if (it) rewardNames.push(`${it.name} x${rw.qty}`);
+      }
+      this.syncUI(
+        wasCaptured
+          ? `💎 Raid ${this.raidEncounter.stars}★ concluída! ${eName} capturado! (+${xpReward} XP)`
+          : `💎 Raid ${this.raidEncounter.stars}★ vencida! (+${xpReward} XP)`
+      );
+      if (rewardNames.length > 0) {
+        messages.push(`Recompensas da Raid: ${rewardNames.join(', ')}`);
+      }
+    } else if (this.isTrainerBattle && this.trainerEntity?.isTowerWave) {
       const wave = this.trainerEntity.waveNumber;
       const coinsGained = 15 * wave;
       this.gameState.towerBestWave = Math.max(this.gameState.towerBestWave || 0, wave);
@@ -1171,11 +1544,15 @@ export class BattleSystem {
     this.endBattle({
       outcome: wasCaptured ? 'captured' : 'victory',
       wildEntity: this.wildEntity,
-      trainerEntity: this.trainerEntity
+      trainerEntity: this.trainerEntity,
+      raidDenId: this.raidEncounter?.den?.id || null
     });
   }
 
   endBattle(result) {
+    for (let i = 0; i < this.playerIndices.length; i++) {
+      this.revertColosso(i);
+    }
     this.active = false;
     this.busy = false;
     while (this.arenaGroup.children.length > 0) {
@@ -1186,6 +1563,8 @@ export class BattleSystem {
     this.playerPositions = [];
     this.enemyActor = null;
     this.trainerNpcMesh = null;
+    this.playerTrainerRig = null;
+    this.cameraMode = 'idle';
     this.battleUI.hide();
     this.onBattleEnd({
       ...result,
@@ -1196,8 +1575,35 @@ export class BattleSystem {
   update(dt, time) {
     if (!this.active) return;
 
-    this.camera.position.lerp(this.camPos, Math.min(1, dt * 6));
+    this.battleAnimTime += dt;
+    if (this.throwTimer > 0) {
+      this.throwTimer = Math.max(0, this.throwTimer - dt);
+    }
+
+    const desiredCamPos = this.camPos.clone();
+    if (this.cameraMode === 'idle') {
+      desiredCamPos.addScaledVector(this.battleRight, Math.sin(this.battleAnimTime * 0.65) * 0.42);
+      desiredCamPos.y += Math.cos(this.battleAnimTime * 0.48) * 0.14;
+    }
+    if (this.camShake > 0.002) {
+      desiredCamPos.x += (Math.random() - 0.5) * this.camShake;
+      desiredCamPos.y += (Math.random() - 0.5) * this.camShake;
+      desiredCamPos.z += (Math.random() - 0.5) * this.camShake;
+      this.camShake *= Math.max(0, 1 - dt * 11);
+    } else {
+      this.camShake = 0;
+    }
+
+    this.camera.position.lerp(desiredCamPos, Math.min(1, dt * (this.camLerpSpeed || 6)));
     this.camera.lookAt(this.camLook);
+
+    if (this.playerTrainerRig) {
+      animatePlayerAvatar(this.playerTrainerRig, dt, {
+        moving: false,
+        onGround: true,
+        throwTimer: this.throwTimer
+      });
+    }
 
     this.statusTickTimer -= dt;
     const emitTick = this.statusTickTimer <= 0;

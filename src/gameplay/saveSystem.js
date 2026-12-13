@@ -34,6 +34,7 @@ export function buildSavePayload({ gameState, player, world, sky }) {
     towerBestWave: gameState.towerBestWave || 0,
     towerCurrentWave: gameState.towerCurrentWave || 1,
     towerCoins: gameState.towerCoins || 0,
+    campBuff: gameState.campBuff || null,
     playerPos: { x: player.pos.x, y: player.pos.y, z: player.pos.z, yaw: player.yaw },
     timeOfDay: sky.timeOfDay,
     worldMods: world.exportModifications()

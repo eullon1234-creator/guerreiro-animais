@@ -464,7 +464,144 @@ export const ITEMS = {
   block_snow: { id: 'block_snow', name: 'Bloco de Neve', category: 'block', blockId: BLOCK_ID.SNOW },
   block_ice: { id: 'block_ice', name: 'Gelo Cristalino', category: 'block', blockId: BLOCK_ID.ICE },
   block_obsidian: { id: 'block_obsidian', name: 'Obsidiana', category: 'block', blockId: BLOCK_ID.OBSIDIAN },
-  item_herbs: { id: 'item_herbs', name: 'Ervas Silvestres', category: 'material', description: 'Coletadas de folhas de árvores para fazer poções.' },
+  item_herbs: { id: 'item_herbs', name: 'Ervas Silvestres', category: 'material', description: 'Coletadas de folhas de árvores para fazer poções e ensopado no acampamento.' },
   item_coal: { id: 'item_coal', name: 'Carvão Mineral', category: 'material', description: 'Combustível encontrado em montanhas.' },
-  item_crystal: { id: 'item_crystal', name: 'Cristal Solar', category: 'material', description: 'Minério brilhante raro para Orbes Dourados.' }
+  item_crystal: { id: 'item_crystal', name: 'Cristal Solar', category: 'material', description: 'Minério brilhante raro para Orbes Dourados.' },
+  xp_candy_s: {
+    id: 'xp_candy_s',
+    name: 'Doce de XP (P)',
+    category: 'xp_candy',
+    xpAmount: 45,
+    description: 'Doce cristalizado obtido em Raids: concede +45 XP imediato a um guerreiro.'
+  },
+  xp_candy_m: {
+    id: 'xp_candy_m',
+    name: 'Doce de XP (M)',
+    category: 'xp_candy',
+    xpAmount: 130,
+    description: 'Doce energético de Raid: concede +130 XP imediato a um guerreiro.'
+  },
+  xp_candy_l: {
+    id: 'xp_candy_l',
+    name: 'Doce de XP (G)',
+    category: 'xp_candy',
+    xpAmount: 320,
+    description: 'Doce raro de Ninho 4★+: concede +320 XP imediato a um guerreiro.'
+  },
+  tm_flamethrower: {
+    id: 'tm_flamethrower',
+    name: 'Disco TM: Lança-Chamas',
+    category: 'tm',
+    move: {
+      id: 'tm_lanca_chamas',
+      name: 'Lança-Chamas',
+      element: 'fogo',
+      category: 'attack',
+      power: 72,
+      epCost: 28,
+      statusEffect: { type: 'burn', chance: 0.3, duration: 3 },
+      description: 'Técnica de Disco: rajada contínua de fogo (72 poder, 30% Queimadura).'
+    },
+    compatibleElements: ['fogo', 'terra', 'neutro'],
+    description: 'Ensina Lança-Chamas a guerreiros de Fogo, Terra ou Neutro.'
+  },
+  tm_hydropulse: {
+    id: 'tm_hydropulse',
+    name: 'Disco TM: Pulso Hídrico',
+    category: 'tm',
+    move: {
+      id: 'tm_pulso_hidrico',
+      name: 'Pulso Hídrico',
+      element: 'agua',
+      category: 'attack',
+      power: 70,
+      epCost: 26,
+      description: 'Técnica de Disco: anel sônico aquático de alto impacto.'
+    },
+    compatibleElements: ['agua', 'gelo', 'eletrico'],
+    description: 'Ensina Pulso Hídrico a guerreiros de Água, Gelo ou Elétrico.'
+  },
+  tm_solarbeam: {
+    id: 'tm_solarbeam',
+    name: 'Disco TM: Raio Solar',
+    category: 'tm',
+    move: {
+      id: 'tm_raio_solar',
+      name: 'Raio Solar',
+      element: 'planta',
+      category: 'attack',
+      power: 86,
+      epCost: 36,
+      description: 'Técnica de Disco: concentra luz solar em um feixe devastador.'
+    },
+    compatibleElements: ['planta', 'fogo'],
+    description: 'Ensina Raio Solar a guerreiros de Planta ou Fogo.'
+  },
+  tm_thunderbolt: {
+    id: 'tm_thunderbolt',
+    name: 'Disco TM: Raio Trovão',
+    category: 'tm',
+    move: {
+      id: 'tm_raio_trovao',
+      name: 'Raio Trovão',
+      element: 'eletrico',
+      category: 'attack',
+      power: 74,
+      epCost: 28,
+      statusEffect: { type: 'stun', chance: 0.25, duration: 1 },
+      description: 'Técnica de Disco: descarga elétrica precisa (25% Atordoar).'
+    },
+    compatibleElements: ['eletrico', 'agua', 'sombrio'],
+    description: 'Ensina Raio Trovão a guerreiros Elétricos, Água ou Sombrios.'
+  },
+  tm_earthquake: {
+    id: 'tm_earthquake',
+    name: 'Disco TM: Sismo Titânico',
+    category: 'tm',
+    move: {
+      id: 'tm_sismo_titanico',
+      name: 'Sismo Titânico',
+      element: 'terra',
+      category: 'attack',
+      power: 88,
+      epCost: 38,
+      description: 'Técnica de Disco: tremor sísmico de altíssimo poder.'
+    },
+    compatibleElements: ['terra', 'fogo', 'planta'],
+    description: 'Ensina Sismo Titânico a guerreiros de Terra, Fogo ou Planta.'
+  },
+  tm_shadowclaw: {
+    id: 'tm_shadowclaw',
+    name: 'Disco TM: Garra Sombria',
+    category: 'tm',
+    move: {
+      id: 'tm_garra_sombria',
+      name: 'Garra Sombria',
+      element: 'sombrio',
+      category: 'attack',
+      power: 68,
+      epCost: 24,
+      critChance: 0.28,
+      description: 'Técnica de Disco: golpe sombrio com 28% de chance de Crítico.'
+    },
+    compatibleElements: ['sombrio', 'eletrico', 'fogo'],
+    description: 'Ensina Garra Sombria a guerreiros Sombrios, Elétricos ou Fogo.'
+  },
+  tm_blizzard: {
+    id: 'tm_blizzard',
+    name: 'Disco TM: Vento Polar',
+    category: 'tm',
+    move: {
+      id: 'tm_vento_polar',
+      name: 'Vento Polar',
+      element: 'gelo',
+      category: 'attack',
+      power: 84,
+      epCost: 36,
+      statusEffect: { type: 'freeze', chance: 0.25, duration: 1 },
+      description: 'Técnica de Disco: rajada ártica que pode Congelar o alvo.'
+    },
+    compatibleElements: ['gelo', 'agua'],
+    description: 'Ensina Vento Polar a guerreiros de Gelo ou Água.'
+  }
 };

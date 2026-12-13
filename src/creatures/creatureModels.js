@@ -699,15 +699,146 @@ export function createOrbMesh(tier = false, scale = 0.35) {
 
 export function createPlayerVoxelMesh() {
   currentMeshShiny = false;
-  const group = new THREE.Group();
-  addPart(group, 0.55, 0.72, 0.3, 0, 1.05, 0, '#2563eb', false, 'fur', false);
-  addPart(group, 0.5, 0.5, 0.5, 0, 1.66, 0, '#f3c6a5', false, 'solid', false);
-  addPart(group, 0.54, 0.16, 0.54, 0, 1.88, 0, '#5c3a21', false, 'fur', false);
-  addPart(group, 0.22, 0.68, 0.22, -0.4, 1.04, 0, '#1d4ed8', false, 'fur', false);
-  addPart(group, 0.22, 0.68, 0.22, 0.4, 1.04, 0, '#1d4ed8', false, 'fur', false);
-  addPart(group, 0.24, 0.7, 0.26, -0.14, 0.35, 0, '#334155', false, 'stone', false);
-  addPart(group, 0.24, 0.7, 0.26, 0.14, 0.35, 0, '#334155', false, 'stone', false);
-  return group;
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  // Tronco, faixa e mochila de explorador
+  addPart(bodyPivot, 0.56, 0.72, 0.3, 0, 1.06, 0, '#2563eb', false, 'fur', false);
+  addPart(bodyPivot, 0.58, 0.12, 0.33, 0, 0.8, 0, '#f59e0b', false, 'solid', false);
+  addPart(bodyPivot, 0.42, 0.48, 0.18, 0, 1.08, -0.22, '#92400e', false, 'fur', false);
+
+  // Cabeça com rosto, olhos e cabelo
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 1.67, 0);
+  addPart(headPivot, 0.5, 0.5, 0.5, 0, 0, 0, '#f3c6a5', false, 'solid', false);
+  addPart(headPivot, 0.54, 0.18, 0.54, 0, 0.2, -0.02, '#5c3a21', false, 'fur', false);
+  addPart(headPivot, 0.52, 0.26, 0.12, 0, 0.08, -0.22, '#5c3a21', false, 'fur', false);
+  addPart(headPivot, 0.08, 0.09, 0.04, -0.11, 0.01, 0.25, '#0f172a', false, 'solid', false);
+  addPart(headPivot, 0.08, 0.09, 0.04, 0.11, 0.01, 0.25, '#0f172a', false, 'solid', false);
+  bodyPivot.add(headPivot);
+
+  // Braços articulados no ombro
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.4, 1.34, 0);
+  addPart(leftArm, 0.22, 0.46, 0.22, 0, -0.21, 0, '#1d4ed8', false, 'fur', false);
+  addPart(leftArm, 0.2, 0.22, 0.2, 0, -0.53, 0, '#f3c6a5', false, 'solid', false);
+  bodyPivot.add(leftArm);
+
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.4, 1.34, 0);
+  addPart(rightArm, 0.22, 0.46, 0.22, 0, -0.21, 0, '#1d4ed8', false, 'fur', false);
+  addPart(rightArm, 0.2, 0.22, 0.2, 0, -0.53, 0, '#f3c6a5', false, 'solid', false);
+  const heldAnchor = new THREE.Group();
+  heldAnchor.position.set(0, -0.58, 0.14);
+  rightArm.add(heldAnchor);
+  bodyPivot.add(rightArm);
+
+  // Pernas articuladas no quadril (pés exatamente em y = 0.0)
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.14, 0.7, 0);
+  addPart(leftLeg, 0.24, 0.54, 0.26, 0, -0.27, 0, '#334155', false, 'stone', false);
+  addPart(leftLeg, 0.25, 0.16, 0.28, 0, -0.62, 0.02, '#1e293b', false, 'stone', false);
+  bodyPivot.add(leftLeg);
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.14, 0.7, 0);
+  addPart(rightLeg, 0.24, 0.54, 0.26, 0, -0.27, 0, '#334155', false, 'stone', false);
+  addPart(rightLeg, 0.25, 0.16, 0.28, 0, -0.62, 0.02, '#1e293b', false, 'stone', false);
+  bodyPivot.add(rightLeg);
+
+  return {
+    root,
+    bodyPivot,
+    headPivot,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    heldAnchor,
+    walkPhase: 0
+  };
+}
+
+export function animatePlayerAvatar(
+  rig,
+  dt,
+  {
+    moving = false,
+    sprinting = false,
+    onGround = true,
+    mounted = false,
+    crouching = false,
+    swing = 0,
+    whistleTimer = 0,
+    throwTimer = 0
+  } = {}
+) {
+  if (!rig) return;
+  const lerpK = Math.min(1, dt * 14);
+
+  if (mounted) {
+    rig.bodyPivot.rotation.x += (0 - rig.bodyPivot.rotation.x) * lerpK;
+    rig.bodyPivot.position.y += (0.04 - rig.bodyPivot.position.y) * lerpK;
+    rig.leftLeg.rotation.x += (-0.85 - rig.leftLeg.rotation.x) * lerpK;
+    rig.rightLeg.rotation.x += (-0.85 - rig.rightLeg.rotation.x) * lerpK;
+    rig.leftLeg.rotation.z += (0.28 - rig.leftLeg.rotation.z) * lerpK;
+    rig.rightLeg.rotation.z += (-0.28 - rig.rightLeg.rotation.z) * lerpK;
+    rig.leftArm.rotation.x += (-0.45 - rig.leftArm.rotation.x) * lerpK;
+    const rightTarget = swing > 0 ? -0.45 - swing * 1.45 : -0.45;
+    rig.rightArm.rotation.x += (rightTarget - rig.rightArm.rotation.x) * Math.min(1, dt * 22);
+    rig.headPivot.rotation.x += (0 - rig.headPivot.rotation.x) * lerpK;
+    return;
+  }
+
+  rig.leftLeg.rotation.z += (0 - rig.leftLeg.rotation.z) * lerpK;
+  rig.rightLeg.rotation.z += (0 - rig.rightLeg.rotation.z) * lerpK;
+
+  if (!onGround) {
+    rig.bodyPivot.rotation.x += (0 - rig.bodyPivot.rotation.x) * lerpK;
+    rig.leftLeg.rotation.x += (0.45 - rig.leftLeg.rotation.x) * lerpK;
+    rig.rightLeg.rotation.x += (-0.38 - rig.rightLeg.rotation.x) * lerpK;
+    rig.leftArm.rotation.x += (-0.55 - rig.leftArm.rotation.x) * lerpK;
+    const rightJump = swing > 0 ? -0.55 - swing * 1.55 : -0.55;
+    rig.rightArm.rotation.x += (rightJump - rig.rightArm.rotation.x) * Math.min(1, dt * 22);
+    rig.bodyPivot.position.y += (0 - rig.bodyPivot.position.y) * lerpK;
+    return;
+  }
+
+  const targetLean = crouching ? 0.24 : 0;
+  rig.bodyPivot.rotation.x += (targetLean - rig.bodyPivot.rotation.x) * lerpK;
+  const baseBodyY = crouching ? -0.18 : 0;
+
+  if (moving) {
+    const speed = crouching ? 5.8 : sprinting ? 12.5 : 8.5;
+    rig.walkPhase += dt * speed;
+    const amp = crouching ? 0.38 : sprinting ? 0.78 : 0.56;
+    const legAng = Math.sin(rig.walkPhase) * amp;
+    rig.leftLeg.rotation.x = legAng - (crouching ? 0.22 : 0);
+    rig.rightLeg.rotation.x = -legAng - (crouching ? 0.22 : 0);
+    rig.leftArm.rotation.x = whistleTimer > 0 ? -1.45 : -legAng * 0.82;
+    const rightBase = throwTimer > 0 ? -2.1 + (1 - throwTimer) * 2.5 : swing > 0 ? -0.65 - swing * 1.55 : legAng * 0.82;
+    rig.rightArm.rotation.x = rightBase;
+    rig.bodyPivot.position.y = baseBodyY + Math.abs(Math.cos(rig.walkPhase)) * (crouching ? 0.025 : 0.045);
+    rig.headPivot.rotation.x = Math.sin(rig.walkPhase * 2) * 0.025 - targetLean * 0.5;
+  } else {
+    rig.walkPhase += dt * 2.2;
+    const breathe = Math.sin(rig.walkPhase) * 0.035;
+    const crouchKnee = crouching ? -0.22 : 0;
+    rig.leftLeg.rotation.x += (crouchKnee - rig.leftLeg.rotation.x) * lerpK;
+    rig.rightLeg.rotation.x += (crouchKnee - rig.rightLeg.rotation.x) * lerpK;
+    const leftTarget = whistleTimer > 0 ? -1.55 : breathe;
+    rig.leftArm.rotation.x += (leftTarget - rig.leftArm.rotation.x) * Math.min(1, dt * 18);
+    const rightIdle =
+      throwTimer > 0
+        ? -2.2 + (1 - Math.min(1, throwTimer * 2)) * 2.6
+        : swing > 0
+          ? -0.65 - swing * 1.55
+          : -breathe;
+    rig.rightArm.rotation.x += (rightIdle - rig.rightArm.rotation.x) * Math.min(1, dt * 22);
+    rig.bodyPivot.position.y += (baseBodyY - rig.bodyPivot.position.y) * lerpK;
+    rig.headPivot.rotation.x += (-targetLean * 0.55 - rig.headPivot.rotation.x) * lerpK;
+  }
 }
 
 export function createNpcVoxelMesh({

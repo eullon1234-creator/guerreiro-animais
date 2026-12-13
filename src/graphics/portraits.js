@@ -381,6 +381,45 @@ export function getItemIcon(itemId) {
       rect(5, 6, 3, 2, '#d3be7d');
       break;
 
+    case 'xp_candy_s':
+    case 'xp_candy_m':
+    case 'xp_candy_l': {
+      const col = itemId === 'xp_candy_l' ? '#facc15' : itemId === 'xp_candy_m' ? '#a855f7' : '#38bdf8';
+      rect(3, 5, 10, 6, col);
+      rect(1, 6, 3, 4, '#e2e8f0');
+      rect(12, 6, 3, 4, '#e2e8f0');
+      rect(6, 6, 4, 4, '#ffffff');
+      break;
+    }
+
+    case 'tm_flamethrower':
+    case 'tm_hydropulse':
+    case 'tm_solarbeam':
+    case 'tm_thunderbolt':
+    case 'tm_earthquake':
+    case 'tm_shadowclaw':
+    case 'tm_blizzard': {
+      const col =
+        itemId === 'tm_flamethrower'
+          ? '#f97316'
+          : itemId === 'tm_hydropulse'
+            ? '#38bdf8'
+            : itemId === 'tm_solarbeam'
+              ? '#4ade80'
+              : itemId === 'tm_thunderbolt'
+                ? '#facc15'
+                : itemId === 'tm_earthquake'
+                  ? '#d97706'
+                  : itemId === 'tm_shadowclaw'
+                    ? '#a855f7'
+                    : '#67e8f9';
+      rect(2, 2, 12, 12, '#1e293b');
+      rect(3, 3, 10, 10, col);
+      rect(6, 6, 4, 4, '#0f172a');
+      rect(7, 7, 2, 2, '#ffffff');
+      break;
+    }
+
     case 'block_dirt':
     default:
       rect(2, 2, 12, 12, '#7f5534');

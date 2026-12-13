@@ -13,6 +13,7 @@ export const CREATURES_LIST = [
     element: 'fogo',
     biome: 'Planície / Vulcão',
     rarity: 'Inicial',
+    temperament: 'aggressive',
     isStarter: true,
     isBoss: false,
     evolution: {
@@ -74,6 +75,7 @@ export const CREATURES_LIST = [
     element: 'agua',
     biome: 'Rio / Lago',
     rarity: 'Inicial',
+    temperament: 'curious',
     isStarter: true,
     isBoss: false,
     evolution: {
@@ -133,6 +135,7 @@ export const CREATURES_LIST = [
     element: 'planta',
     biome: 'Floresta Densa',
     rarity: 'Inicial',
+    temperament: 'timid',
     isStarter: true,
     isBoss: false,
     evolution: {
@@ -192,6 +195,7 @@ export const CREATURES_LIST = [
     element: 'terra',
     biome: 'Montanha / Caverna',
     rarity: 'Incomum',
+    temperament: 'aggressive',
     isStarter: false,
     isBoss: false,
     evolution: {
@@ -252,6 +256,7 @@ export const CREATURES_LIST = [
     element: 'eletrico',
     biome: 'Picos / Planície Alta',
     rarity: 'Incomum',
+    temperament: 'curious',
     isStarter: false,
     isBoss: false,
     evolution: {
@@ -313,6 +318,7 @@ export const CREATURES_LIST = [
     element: 'planta',
     biome: 'Margem de Rio / Pântano',
     rarity: 'Comum',
+    temperament: 'timid',
     isStarter: false,
     isBoss: false,
     evolution: {
@@ -374,6 +380,7 @@ export const CREATURES_LIST = [
     element: 'sombrio',
     biome: 'Floresta (Noturna)',
     rarity: 'Raro',
+    temperament: 'curious',
     isStarter: false,
     isBoss: false,
     evolution: {
@@ -435,6 +442,7 @@ export const CREATURES_LIST = [
     element: 'terra',
     biome: 'Planície Rochosa',
     rarity: 'Comum',
+    temperament: 'aggressive',
     isStarter: false,
     isBoss: false,
     evolution: {
@@ -494,6 +502,7 @@ export const CREATURES_LIST = [
     element: 'gelo',
     biome: 'Lago / Área Fria',
     rarity: 'Incomum',
+    temperament: 'timid',
     isStarter: false,
     isBoss: false,
     evolution: {
@@ -555,6 +564,7 @@ export const CREATURES_LIST = [
     element: 'fogo',
     biome: 'Ruínas Vulcânicas',
     rarity: 'Raro / Mini-Chefe',
+    temperament: 'aggressive',
     isStarter: false,
     isBoss: true,
     evolution: {

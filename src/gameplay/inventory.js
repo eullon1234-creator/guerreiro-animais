@@ -70,6 +70,7 @@ export class GameState {
     this.towerBestWave = 0;
     this.towerCurrentWave = 1;
     this.towerCoins = 0;
+    this.campBuff = null;
     this.questFlags = {
       craftedGoldOrb: false,
       equippedAmulet: false,
@@ -349,6 +350,54 @@ export class GameState {
       leveledUp += 1;
     }
     return { leveledUp, evolvedTo };
+  }
+
+  useXpCandy(partyIdx, itemId) {
+    const c = this.party[partyIdx];
+    const item = ITEMS[itemId];
+    if (!c || !item || item.category !== 'xp_candy') return null;
+    if (!this.consumeItem(itemId, 1)) return null;
+    const res = this.grantXp(c, item.xpAmount);
+    return { ...res, xpAmount: item.xpAmount, name: getCreatureDisplayName(c) };
+  }
+
+  teachTmMove(partyIdx, tmId) {
+    const c = this.party[partyIdx];
+    const item = ITEMS[tmId];
+    if (!c || !item || item.category !== 'tm' || !item.move) return null;
+    const sp = CREATURES_BY_ID[c.speciesId];
+    if (!sp || !item.compatibleElements.includes(sp.element)) return null;
+
+    const currentMoves = Array.isArray(c.customMoves) && c.customMoves.length > 0
+      ? c.customMoves.map((m) => ({ ...m }))
+      : sp.moves.map((m) => ({ ...m }));
+
+    if (currentMoves.some((m) => m.id === item.move.id)) {
+      return { alreadyKnown: true, name: getCreatureDisplayName(c), moveName: item.move.name };
+    }
+    if (!this.consumeItem(tmId, 1)) return null;
+
+    const replaceIdx = currentMoves.length >= 4 ? 3 : currentMoves.length;
+    const replacedName = currentMoves[replaceIdx]?.name || null;
+    currentMoves[replaceIdx] = { ...item.move };
+    c.customMoves = currentMoves;
+    return {
+      learnedName: item.move.name,
+      replacedName,
+      name: getCreatureDisplayName(c)
+    };
+  }
+
+  cookCampStew() {
+    this.healAllParty();
+    const usedHerbs = this.consumeItem('item_herbs', 1);
+    if (usedHerbs) {
+      this.campBuff = {
+        label: 'Ensopado de Ervas (+25% XP em Batalha)',
+        expiresAt: Date.now() + 5 * 60 * 1000
+      };
+    }
+    return { usedHerbs, campBuff: this.campBuff };
   }
 
   grantBadge(badgeId) {

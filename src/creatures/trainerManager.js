@@ -29,6 +29,7 @@ export class TrainerManager {
       const labelEl = document.createElement('div');
       labelEl.className = `world-label npc-label ${def.isSecretBoss ? 'boss-label' : def.role === 'merchant' ? 'merchant-label' : 'trainer-label'}`;
       labelEl.innerHTML = `
+        <div class="wl-state-badge hidden"></div>
         <div class="wl-name">${def.isSecretBoss ? '👑 ' : def.role === 'merchant' ? '🛒 ' : '⚔️ '}${def.name}</div>
         <div class="wl-meta">
           <span class="wl-npc-status">${def.title}</span>
@@ -113,7 +114,7 @@ export class TrainerManager {
     return true;
   }
 
-  update(dt, playerPos, camera, battleActive, hideLabels = false) {
+  update(dt, playerPos, camera, battleActive, hideLabels = false, gameState = null) {
     const width = window.innerWidth;
     const height = window.innerHeight;
 
@@ -124,6 +125,22 @@ export class TrainerManager {
         npc.rig.root.rotation.y = targetRot;
       }
       animateNpc(npc.rig, dt);
+
+      const badgeEl = npc.labelEl?.querySelector('.wl-state-badge');
+      if (badgeEl) {
+        const undefeatedGuardian =
+          npc.def.role === 'trainer' &&
+          !npc.def.isSecretBoss &&
+          gameState &&
+          !gameState.defeatedTrainers?.includes(npc.id);
+        if (!battleActive && undefeatedGuardian && dist < 6.4) {
+          badgeEl.className = 'wl-state-badge state-chase';
+          badgeEl.textContent = '!';
+        } else {
+          badgeEl.className = 'wl-state-badge hidden';
+          badgeEl.textContent = '';
+        }
+      }
 
       if (hideLabels || battleActive || dist > 22) {
         npc.labelEl.classList.add('hidden');

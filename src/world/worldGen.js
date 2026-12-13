@@ -333,6 +333,9 @@ export class VoxelWorld {
     // 5. Construir Ruínas Vulcânicas + Altar do Leão-Solar + Cascatas de Lava (Imagem 5)
     this.buildVolcanicRuins();
 
+    // 5b. Construir Estádios Voxel abertos nos 3 biomas dos Guardiões
+    this.buildBiomeStadiums();
+
     // 6. Plantar Árvores na Floresta e Planície
     this.plantTrees(rng);
   }
@@ -531,6 +534,42 @@ export class VoxelWorld {
     }
 
     this.lights.push({ x: ax + 0.5, y: 14, z: az + 0.5, color: 0xff6d1a, intensity: 3.0, distance: 26 });
+  }
+
+  buildBiomeStadiums() {
+    const stadiums = [
+      { cx: 21, cz: 61, floor: BLOCK_ID.PLANKS, accent: BLOCK_ID.OAK_LOG, pillar: BLOCK_ID.TORCH },
+      { cx: 24, cz: 29, floor: BLOCK_ID.ICE, accent: BLOCK_ID.COBBLESTONE, pillar: BLOCK_ID.TORCH },
+      { cx: 75, cz: 63, floor: BLOCK_ID.COBBLESTONE, accent: BLOCK_ID.OBSIDIAN, pillar: BLOCK_ID.TORCH }
+    ];
+
+    for (const st of stadiums) {
+      const baseY = 8;
+      for (let dx = -4; dx <= 4; dx++) {
+        for (let dz = -4; dz <= 4; dz++) {
+          const x = st.cx + dx;
+          const z = st.cz + dz;
+          if (!this.inBounds(x, baseY, z)) continue;
+          for (let y = baseY + 1; y <= baseY + 7; y++) {
+            this.setBlock(x, y, z, BLOCK_ID.AIR);
+          }
+          const isRim = Math.abs(dx) === 4 || Math.abs(dz) === 4;
+          const isCenterCross = dx === 0 || dz === 0;
+          this.setBlock(x, baseY, z, isRim || isCenterCross ? st.accent : st.floor);
+
+          const isCorner = Math.abs(dx) === 4 && Math.abs(dz) === 4;
+          const isEntrance = (dx === 0 && Math.abs(dz) === 4) || (dz === 0 && Math.abs(dx) === 4);
+          if (isCorner) {
+            this.setBlock(x, baseY + 1, z, st.accent);
+            this.setBlock(x, baseY + 2, z, st.accent);
+            this.setBlock(x, baseY + 3, z, st.pillar);
+          } else if (isRim && !isEntrance) {
+            this.setBlock(x, baseY + 1, z, BLOCK_ID.FENCE);
+          }
+        }
+      }
+      this.lights.push({ x: st.cx + 0.5, y: baseY + 4, z: st.cz + 0.5, color: 0xfef08a, intensity: 1.5, distance: 16 });
+    }
   }
 
   plantTrees(rng) {

@@ -5,11 +5,18 @@ import {
   createOrbMesh,
   createPlayerVoxelMesh,
   createCreatureMesh,
-  animateCreature
+  animateCreature,
+  animatePlayerAvatar
 } from '../creatures/creatureModels.js';
 import { WORLD_SIZE_X, WORLD_SIZE_Z, WORLD_SIZE_Y, WATER_LEVEL } from '../world/worldGen.js';
 import { soundEngine } from '../audio/soundEngine.js';
 import { vibrate } from './settings.js';
+
+function lerpAngle(current, target, alpha) {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
 
 const BONUS_ORE_BLOCKS = new Set([
   BLOCK_ID.STONE,
@@ -52,12 +59,23 @@ export class PlayerController {
     this.pos = new THREE.Vector3(49.5, 9.0, 58.0);
     this.vel = new THREE.Vector3(0, 0, 0);
     this.yaw = 0.08;
+    this.avatarYaw = 0.08;
     this.pitch = -0.06;
     this.onGround = false;
-    this.thirdPerson = false;
+    this.thirdPerson = true;
+    this.targetCamDist = 4.6;
+    this.currentCamDist = 4.6;
+    this.aiming = false;
+    this.crouchToggle = false;
+    this.crouching = false;
+    this.whistleAnimTimer = 0;
     this.enabled = false;
     this.pointerLocked = false;
     this.draggingLook = false;
+    this.rightLookActive = false;
+    this.rightDownAt = 0;
+    this.rightDragMoved = false;
+    this.rightLastMouse = { x: 0, y: 0 };
     this.lastMouse = { x: 0, y: 0 };
     this.stepTimer = 0;
     this.swingTimer = 0;
@@ -82,13 +100,18 @@ export class PlayerController {
     this.targetOutline.visible = false;
     this.scene.add(this.targetOutline);
 
-    this.avatar = createPlayerVoxelMesh();
+    this.avatarRig = createPlayerVoxelMesh();
+    this.avatar = this.avatarRig.root;
     this.avatar.visible = false;
     this.scene.add(this.avatar);
 
     this.handGroup = new THREE.Group();
     this.camera.add(this.handGroup);
     this.scene.add(this.camera);
+    this.handOrbSparkles = null;
+    this.handItemMesh = null;
+    this.thirdPersonItemMesh = null;
+    this.thirdPersonOrbSparkles = null;
     this.buildHandItem(this.gameState.getSelectedItemId());
 
     this.currentTarget = null;
@@ -160,6 +183,8 @@ export class PlayerController {
 
     this.mountPrevThirdPerson = this.thirdPerson;
     this.mounted = true;
+    this.crouchToggle = false;
+    this.crouching = false;
     this.thirdPerson = true;
     this.handGroup.visible = false;
     this.avatar.visible = this.enabled;
@@ -174,7 +199,7 @@ export class PlayerController {
       Boolean(leader.shiny)
     );
     this.mountRig.root.position.copy(this.pos);
-    this.mountRig.root.rotation.y = this.yaw + Math.PI;
+    this.mountRig.root.rotation.y = this.avatarYaw + Math.PI;
     this.scene.add(this.mountRig.root);
 
     soundEngine.playHeal();
@@ -209,31 +234,8 @@ export class PlayerController {
     }
   }
 
-  buildHandItem(itemId) {
-    while (this.handGroup.children.length > 0) {
-      this.handGroup.remove(this.handGroup.children[0]);
-    }
-    this.handOrbSparkles = null;
-    this.handItemMesh = null;
-    if (this.thirdPerson || !this.enabled) return;
-
-    const arm = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.38, 0.16),
-      new THREE.MeshLambertMaterial({ color: '#e8be9e' })
-    );
-    arm.position.set(0.54, -0.44, -0.58);
-    arm.rotation.set(-0.55, -0.25, 0.18);
-    this.handGroup.add(arm);
-
-    const sleeve = new THREE.Mesh(
-      new THREE.BoxGeometry(0.17, 0.2, 0.17),
-      new THREE.MeshLambertMaterial({ color: '#2b2d38' })
-    );
-    sleeve.position.set(0.57, -0.53, -0.5);
-    sleeve.rotation.copy(arm.rotation);
-    this.handGroup.add(sleeve);
-
-    if (!itemId) return;
+  createHeldItemVisual(itemId) {
+    if (!itemId) return null;
     const item = ITEMS[itemId];
 
     if (itemId === 'orb_gold' || itemId === 'orb_common' || itemId === 'orb_supreme') {
@@ -254,12 +256,10 @@ export class PlayerController {
         sparkles.add(sp);
       }
       orbWrap.add(sparkles);
-      orbWrap.position.set(0.46, -0.3, -0.78);
-      orbWrap.rotation.set(0.25, 0.6, 0.18);
-      this.handGroup.add(orbWrap);
-      this.handItemMesh = orb;
-      this.handOrbSparkles = sparkles;
-    } else if (itemId === 'tool_pickaxe' || itemId === 'tool_pickaxe_crystal') {
+      return { root: orbWrap, itemMesh: orb, sparkles };
+    }
+
+    if (itemId === 'tool_pickaxe' || itemId === 'tool_pickaxe_crystal') {
       const isCrystal = itemId === 'tool_pickaxe_crystal';
       const pick = new THREE.Group();
       const handle = new THREE.Mesh(
@@ -274,11 +274,10 @@ export class PlayerController {
       );
       head.position.y = 0.17;
       pick.add(handle, head);
-      pick.position.set(0.48, -0.28, -0.74);
-      pick.rotation.set(-0.35, -0.3, 0.2);
-      this.handGroup.add(pick);
-      this.handItemMesh = pick;
-    } else if (item?.category === 'heal' || item?.category === 'ep_heal' || item?.category === 'cure') {
+      return { root: pick, itemMesh: pick, sparkles: null };
+    }
+
+    if (item?.category === 'heal' || item?.category === 'ep_heal' || item?.category === 'cure') {
       const color =
         itemId === 'potion_super'
           ? '#fbbf24'
@@ -298,42 +297,116 @@ export class PlayerController {
       );
       neck.position.y = 0.12;
       bottle.add(body, neck);
-      bottle.position.set(0.47, -0.3, -0.74);
-      this.handGroup.add(bottle);
-      this.handItemMesh = bottle;
-    } else if (item?.category === 'amulet') {
+      return { root: bottle, itemMesh: bottle, sparkles: null };
+    }
+
+    if (item?.category === 'amulet') {
       const amulet = new THREE.Mesh(
         new THREE.BoxGeometry(0.14, 0.14, 0.06),
         new THREE.MeshBasicMaterial({
           color: itemId === 'amulet_solar' ? '#facc15' : itemId === 'amulet_obsidian' ? '#a855f7' : '#38bdf8'
         })
       );
-      amulet.position.set(0.47, -0.3, -0.74);
-      amulet.rotation.z = 0.4;
-      this.handGroup.add(amulet);
-      this.handItemMesh = amulet;
-    } else if (item?.category === 'blueprint') {
+      return { root: amulet, itemMesh: amulet, sparkles: null };
+    }
+
+    if (item?.category === 'blueprint') {
       const bp = new THREE.Mesh(
         new THREE.BoxGeometry(0.2, 0.06, 0.16),
         new THREE.MeshBasicMaterial({
           color: item.blueprintId === 'camp' ? '#f97316' : item.blueprintId === 'bridge' ? '#fbbf24' : '#38bdf8'
         })
       );
-      bp.position.set(0.47, -0.31, -0.74);
-      bp.rotation.set(0.35, 0.45, 0.1);
-      this.handGroup.add(bp);
-      this.handItemMesh = bp;
-    } else if (item?.blockId) {
+      return { root: bp, itemMesh: bp, sparkles: null };
+    }
+
+    if (item?.blockId) {
       const bColor = BLOCKS[item.blockId]?.color || '#888888';
       const cube = new THREE.Mesh(
         new THREE.BoxGeometry(0.18, 0.18, 0.18),
         new THREE.MeshLambertMaterial({ color: bColor })
       );
-      cube.position.set(0.47, -0.3, -0.74);
-      cube.rotation.set(0.25, 0.55, 0);
-      this.handGroup.add(cube);
-      this.handItemMesh = cube;
+      return { root: cube, itemMesh: cube, sparkles: null };
     }
+
+    return null;
+  }
+
+  buildHandItem(itemId) {
+    while (this.handGroup.children.length > 0) {
+      this.handGroup.remove(this.handGroup.children[0]);
+    }
+    this.handOrbSparkles = null;
+    this.handItemMesh = null;
+
+    if (this.avatarRig?.heldAnchor) {
+      while (this.avatarRig.heldAnchor.children.length > 0) {
+        this.avatarRig.heldAnchor.remove(this.avatarRig.heldAnchor.children[0]);
+      }
+    }
+    this.thirdPersonItemMesh = null;
+    this.thirdPersonOrbSparkles = null;
+
+    if (!this.enabled) return;
+
+    if (this.thirdPerson) {
+      const visual = this.createHeldItemVisual(itemId);
+      if (visual && this.avatarRig?.heldAnchor) {
+        visual.root.scale.setScalar(0.9);
+        if (itemId === 'tool_pickaxe' || itemId === 'tool_pickaxe_crystal') {
+          visual.root.rotation.set(Math.PI * 0.35, Math.PI * 0.5, 0);
+          visual.root.position.set(0, 0.04, 0.12);
+        } else {
+          visual.root.position.set(0, 0.02, 0.06);
+        }
+        this.avatarRig.heldAnchor.add(visual.root);
+        this.thirdPersonItemMesh = visual.itemMesh;
+        this.thirdPersonOrbSparkles = visual.sparkles;
+      }
+      return;
+    }
+
+    const arm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.38, 0.16),
+      new THREE.MeshLambertMaterial({ color: '#e8be9e' })
+    );
+    arm.position.set(0.54, -0.44, -0.58);
+    arm.rotation.set(-0.55, -0.25, 0.18);
+    this.handGroup.add(arm);
+
+    const sleeve = new THREE.Mesh(
+      new THREE.BoxGeometry(0.17, 0.2, 0.17),
+      new THREE.MeshLambertMaterial({ color: '#2b2d38' })
+    );
+    sleeve.position.set(0.57, -0.53, -0.5);
+    sleeve.rotation.copy(arm.rotation);
+    this.handGroup.add(sleeve);
+
+    const visual = this.createHeldItemVisual(itemId);
+    if (!visual) return;
+
+    if (itemId === 'orb_gold' || itemId === 'orb_common' || itemId === 'orb_supreme') {
+      visual.root.position.set(0.46, -0.3, -0.78);
+      visual.root.rotation.set(0.25, 0.6, 0.18);
+    } else if (itemId === 'tool_pickaxe' || itemId === 'tool_pickaxe_crystal') {
+      visual.root.position.set(0.48, -0.28, -0.74);
+      visual.root.rotation.set(-0.35, -0.3, 0.2);
+    } else if (ITEMS[itemId]?.category === 'amulet') {
+      visual.root.position.set(0.47, -0.3, -0.74);
+      visual.root.rotation.z = 0.4;
+    } else if (ITEMS[itemId]?.category === 'blueprint') {
+      visual.root.position.set(0.47, -0.31, -0.74);
+      visual.root.rotation.set(0.35, 0.45, 0.1);
+    } else if (ITEMS[itemId]?.blockId) {
+      visual.root.position.set(0.47, -0.3, -0.74);
+      visual.root.rotation.set(0.25, 0.55, 0);
+    } else {
+      visual.root.position.set(0.47, -0.3, -0.74);
+    }
+
+    this.handGroup.add(visual.root);
+    this.handItemMesh = visual.itemMesh;
+    this.handOrbSparkles = visual.sparkles;
   }
 
   setEnabled(val) {
@@ -349,9 +422,13 @@ export class PlayerController {
       this.touchMove.sprint = false;
       this.miningHold = false;
       this.mineRepeatTimer = 0;
+      this.aiming = false;
+      this.rightLookActive = false;
+      this.crouching = false;
       this.targetOutline.visible = false;
       this.exitPointerLock();
     } else {
+      this.resolveVerticalOverlap();
       this.buildHandItem(this.gameState.getSelectedItemId());
     }
   }
@@ -365,6 +442,34 @@ export class PlayerController {
     this.avatar.visible = this.enabled && this.thirdPerson;
     this.buildHandItem(this.gameState.getSelectedItemId());
     return this.thirdPerson;
+  }
+
+  adjustZoom(delta) {
+    if (!this.thirdPerson) return this.currentCamDist;
+    this.targetCamDist = Math.max(2.8, Math.min(8.2, this.targetCamDist + delta));
+    return this.targetCamDist;
+  }
+
+  toggleCrouch() {
+    if (this.mounted) {
+      this.crouchToggle = false;
+      this.crouching = false;
+      return false;
+    }
+    this.crouchToggle = !this.crouchToggle;
+    this.crouching = this.crouchToggle;
+    return this.crouching;
+  }
+
+  isStealth() {
+    return Boolean(this.crouching && !this.mounted);
+  }
+
+  triggerWhistle() {
+    if (!this.enabled) return false;
+    this.whistleAnimTimer = 0.55;
+    this.onAction?.('whistle', this.pos.clone());
+    return true;
   }
 
   requestPointerLock() {
@@ -416,7 +521,11 @@ export class PlayerController {
           this.dragMoved = false;
         }
       } else if (e.button === 2) {
-        this.handleSecondaryAction();
+        this.rightLookActive = true;
+        this.rightDownAt = performance.now();
+        this.rightDragMoved = false;
+        this.rightLastMouse = { x: e.clientX, y: e.clientY };
+        this.aiming = true;
       }
     });
 
@@ -432,6 +541,13 @@ export class PlayerController {
         if (Math.abs(dx) > 1 || Math.abs(dy) > 1) this.dragMoved = true;
         this.yaw -= dx * 0.004;
         this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - dy * 0.004));
+      } else if (this.rightLookActive) {
+        const dx = e.clientX - this.rightLastMouse.x;
+        const dy = e.clientY - this.rightLastMouse.y;
+        this.rightLastMouse = { x: e.clientX, y: e.clientY };
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.rightDragMoved = true;
+        this.yaw -= dx * 0.004;
+        this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - dy * 0.004));
       }
     });
 
@@ -442,6 +558,14 @@ export class PlayerController {
           this.handlePrimaryAction();
           this.requestPointerLock();
         }
+      } else if (e.button === 2 && this.rightLookActive) {
+        const elapsed = performance.now() - this.rightDownAt;
+        const shouldAct = !this.rightDragMoved && elapsed < 260;
+        this.rightLookActive = false;
+        this.aiming = false;
+        if (shouldAct && this.enabled) {
+          this.handleSecondaryAction();
+        }
       }
     });
 
@@ -451,6 +575,10 @@ export class PlayerController {
       'wheel',
       (e) => {
         if (!this.enabled) return;
+        if (this.thirdPerson && !e.shiftKey) {
+          this.adjustZoom(e.deltaY * 0.0045);
+          return;
+        }
         const dir = e.deltaY > 0 ? 1 : -1;
         this.gameState.selectedSlot = (this.gameState.selectedSlot + dir + 9) % 9;
         this.buildHandItem(this.gameState.getSelectedItemId());
@@ -461,21 +589,38 @@ export class PlayerController {
   }
 
   teleport(x, z, yaw = null) {
-    const y = this.world.getSurfaceHeight(x, z) + 0.1;
+    const y = this.world.getSurfaceHeight(x, z);
     this.pos.set(x + 0.5, y, z + 0.5);
     this.vel.set(0, 0, 0);
-    if (yaw !== null) this.yaw = yaw;
+    this.onGround = true;
+    if (yaw !== null) {
+      this.yaw = yaw;
+      this.avatarYaw = yaw;
+    }
     this.pitch = -0.05;
+    this.resolveVerticalOverlap();
   }
 
   raycastBlock(maxDist = 5.5) {
-    const dir = new THREE.Vector3(0, 0, -1).applyEuler(
+    const eye = this.getEyePosition();
+    let origin = eye;
+    let dir = new THREE.Vector3(0, 0, -1).applyEuler(
       new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ')
     );
-    const origin = this.getEyePosition();
+    let startT = 0.25;
+    let endT = maxDist;
+
+    if (this.thirdPerson) {
+      origin = this.camera.position.clone();
+      dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+      const camToEye = origin.distanceTo(eye);
+      startT = Math.max(0.2, camToEye - 0.25);
+      endT = camToEye + maxDist;
+    }
+
     let prev = null;
     const step = 0.05;
-    for (let t = 0.25; t <= maxDist; t += step) {
+    for (let t = startT; t <= endT; t += step) {
       const px = origin.x + dir.x * t;
       const py = origin.y + dir.y * t;
       const pz = origin.z + dir.z * t;
@@ -484,6 +629,14 @@ export class PlayerController {
       const bz = Math.floor(pz);
       const id = this.world.getBlock(bx, by, bz);
       if (id !== BLOCK_ID.AIR && id !== BLOCK_ID.WATER && id !== BLOCK_ID.LAVA) {
+        if (this.thirdPerson) {
+          const hitCenter = new THREE.Vector3(bx + 0.5, by + 0.5, bz + 0.5);
+          const fromEye = hitCenter.clone().sub(eye);
+          if (fromEye.length() > maxDist + 0.6) return null;
+          if (fromEye.dot(dir) < -0.25) {
+            continue;
+          }
+        }
         return { x: bx, y: by, z: bz, id, placePos: prev };
       }
       prev = { x: bx, y: by, z: bz };
@@ -557,8 +710,9 @@ export class PlayerController {
   placeBlueprint(item) {
     if (!this.gameState.consumeItem(item.id, 1)) return false;
 
-    const dirX = -Math.sin(this.yaw);
-    const dirZ = -Math.cos(this.yaw);
+    const dirYaw = this.thirdPerson ? this.avatarYaw : this.yaw;
+    const dirX = -Math.sin(dirYaw);
+    const dirZ = -Math.cos(dirYaw);
     const fx = Math.abs(dirX) >= Math.abs(dirZ) ? (dirX >= 0 ? 1 : -1) : 0;
     const fz = Math.abs(dirZ) > Math.abs(dirX) ? (dirZ >= 0 ? 1 : -1) : 0;
     const rx = -fz;
@@ -717,7 +871,7 @@ export class PlayerController {
     const h = 1.75;
     const minX = Math.floor(x - r);
     const maxX = Math.floor(x + r);
-    const minY = Math.floor(y + 0.01);
+    const minY = Math.floor(y + 0.0005);
     const maxY = Math.floor(y + h);
     const minZ = Math.floor(z - r);
     const maxZ = Math.floor(z + r);
@@ -732,8 +886,90 @@ export class PlayerController {
     return false;
   }
 
+  getLandingY(x, nextY, z) {
+    const r = 0.28;
+    const minX = Math.floor(x - r);
+    const maxX = Math.floor(x + r);
+    const minZ = Math.floor(z - r);
+    const maxZ = Math.floor(z + r);
+    const startY = Math.floor(nextY + 0.0005);
+    const endY = Math.floor(this.pos.y + 0.0005);
+    let highestTop = null;
+
+    for (let bx = minX; bx <= maxX; bx++) {
+      for (let by = startY; by <= endY; by++) {
+        for (let bz = minZ; bz <= maxZ; bz++) {
+          if (this.world.isSolid(bx, by, bz)) {
+            const top = by + 1;
+            if (highestTop === null || top > highestTop) {
+              highestTop = top;
+            }
+          }
+        }
+      }
+    }
+    return highestTop !== null ? highestTop : Math.floor(nextY + 0.0005) + 1;
+  }
+
+  getCeilingY(x, nextY, z) {
+    const r = 0.28;
+    const h = 1.75;
+    const minX = Math.floor(x - r);
+    const maxX = Math.floor(x + r);
+    const minZ = Math.floor(z - r);
+    const maxZ = Math.floor(z + r);
+    const startY = Math.floor(this.pos.y + h);
+    const endY = Math.floor(nextY + h);
+    let lowestBottom = null;
+
+    for (let bx = minX; bx <= maxX; bx++) {
+      for (let by = startY; by <= endY; by++) {
+        for (let bz = minZ; bz <= maxZ; bz++) {
+          if (this.world.isSolid(bx, by, bz)) {
+            if (lowestBottom === null || by < lowestBottom) {
+              lowestBottom = by;
+            }
+          }
+        }
+      }
+    }
+    return lowestBottom !== null ? Math.min(this.pos.y, lowestBottom - h - 0.001) : this.pos.y;
+  }
+
+  resolveVerticalOverlap() {
+    if (!this.collidesAt(this.pos.x, this.pos.y, this.pos.z)) return;
+    const baseFloor = Math.floor(this.pos.y);
+    for (let step = 1; step <= 4; step++) {
+      const candidateY = baseFloor + step;
+      if (!this.collidesAt(this.pos.x, candidateY, this.pos.z)) {
+        this.pos.y = candidateY;
+        this.vel.y = Math.max(0, this.vel.y);
+        return;
+      }
+    }
+    this.pos.y = this.world.getSurfaceHeight(this.pos.x, this.pos.z);
+    this.vel.y = 0;
+  }
+
+  resolveThirdPersonCameraDist(camTarget, dirFromTarget, maxDist) {
+    let safeDist = maxDist;
+    const step = 0.12;
+    for (let d = 0.35; d <= maxDist; d += step) {
+      const px = camTarget.x + dirFromTarget.x * d;
+      const py = camTarget.y + dirFromTarget.y * d;
+      const pz = camTarget.z + dirFromTarget.z * d;
+      if (this.world.isSolid(px, py, pz) || this.world.isSolid(px, py - 0.2, pz)) {
+        safeDist = Math.max(0.75, d - 0.24);
+        break;
+      }
+    }
+    return safeDist;
+  }
+
   update(dt, time) {
     if (!this.enabled) return;
+
+    this.resolveVerticalOverlap();
 
     if (this.miningHold) {
       this.mineRepeatTimer -= dt;
@@ -757,9 +993,14 @@ export class PlayerController {
     if (this.keys.has('KeyD')) strafe += 1;
 
     const mountBonus = this.getMountBonus();
+    const holdingCrouchKey =
+      this.keys.has('ControlLeft') || this.keys.has('ControlRight');
+    this.crouching = !this.mounted && (this.crouchToggle || holdingCrouchKey);
     const sprinting =
-      this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchMove.sprint;
-    const moveSpeed = (sprinting ? 7.6 : 4.9) * (mountBonus?.speedMult || 1.0);
+      !this.crouching &&
+      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchMove.sprint);
+    const stealthMult = this.crouching ? 0.55 : 1.0;
+    const moveSpeed = (sprinting ? 7.6 : 4.9) * stealthMult * (mountBonus?.speedMult || 1.0);
 
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
@@ -769,6 +1010,13 @@ export class PlayerController {
     if (len > 0) {
       mx /= len;
       mz /= len;
+    }
+
+    if (!this.thirdPerson || this.aiming || this.swingTimer > 0 || this.miningHold) {
+      this.avatarYaw = lerpAngle(this.avatarYaw, this.yaw, Math.min(1, dt * 18));
+    } else if (len > 0) {
+      const targetAvatarYaw = Math.atan2(-mx, -mz);
+      this.avatarYaw = lerpAngle(this.avatarYaw, targetAvatarYaw, Math.min(1, dt * 12));
     }
 
     const blockFeet = this.world.getBlock(this.pos.x, this.pos.y + 0.25, this.pos.z);
@@ -830,7 +1078,9 @@ export class PlayerController {
     if (this.collidesAt(this.pos.x, nextY, this.pos.z)) {
       if (this.vel.y < 0) {
         this.onGround = true;
-        this.pos.y = Math.floor(this.pos.y) + 0.001;
+        this.pos.y = this.getLandingY(this.pos.x, nextY, this.pos.z);
+      } else if (this.vel.y > 0) {
+        this.pos.y = this.getCeilingY(this.pos.x, nextY, this.pos.z);
       }
       this.vel.y = 0;
     } else {
@@ -853,47 +1103,92 @@ export class PlayerController {
       }
     }
 
+    if (this.swingTimer > 0) this.swingTimer = Math.max(0, this.swingTimer - dt);
+    if (this.whistleAnimTimer > 0) this.whistleAnimTimer = Math.max(0, this.whistleAnimTimer - dt);
+    const dur = this.swingDuration || 0.22;
+    const swing = Math.sin((this.swingTimer / dur) * Math.PI);
+
     const eye = this.getEyePosition();
     if (!this.thirdPerson) {
       this.camera.position.copy(eye);
       this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+      this.camera.updateMatrixWorld();
     } else {
-      const camDist = this.mounted ? 4.8 : 4.2;
-      const back = new THREE.Vector3(0, 0, camDist).applyEuler(
-        new THREE.Euler(this.pitch * 0.65, this.yaw, 0, 'YXZ')
+      const desiredDist = this.aiming
+        ? Math.min(this.targetCamDist, 3.4)
+        : this.mounted
+          ? Math.max(4.6, this.targetCamDist)
+          : this.targetCamDist;
+      const camTarget = new THREE.Vector3(
+        this.pos.x,
+        this.pos.y + (this.mounted ? 2.45 : this.crouching ? 1.82 : 2.02),
+        this.pos.z
       );
-      this.camera.position.copy(eye).add(new THREE.Vector3(0, 0.55, 0)).add(back);
-      this.camera.lookAt(eye);
+      const backDir = new THREE.Vector3(0, 0, 1).applyEuler(
+        new THREE.Euler(this.pitch * 0.72, this.yaw, 0, 'YXZ')
+      );
+      backDir.y += 0.16;
+      backDir.normalize();
+
+      const safeDist = this.resolveThirdPersonCameraDist(camTarget, backDir, desiredDist);
+      if (safeDist < this.currentCamDist) {
+        this.currentCamDist = safeDist;
+      } else {
+        this.currentCamDist += (safeDist - this.currentCamDist) * Math.min(1, dt * 10);
+      }
+
+      const camPos = camTarget.clone().addScaledVector(backDir, this.currentCamDist);
+      if (this.world.isSolid(camPos.x, camPos.y - 0.15, camPos.z)) {
+        camPos.y = Math.max(camPos.y, Math.floor(camPos.y) + 1.15);
+      }
+      this.camera.position.copy(camPos);
+      this.camera.lookAt(camTarget);
+      this.camera.updateMatrixWorld();
+
       this.avatar.position.set(this.pos.x, this.pos.y + (this.mounted ? 0.65 : 0), this.pos.z);
-      this.avatar.rotation.y = this.yaw + Math.PI;
+      this.avatar.rotation.y = this.avatarYaw + Math.PI;
+      animatePlayerAvatar(this.avatarRig, dt, {
+        moving: len > 0,
+        sprinting,
+        onGround: this.onGround || inWater,
+        mounted: this.mounted,
+        crouching: this.crouching,
+        swing,
+        whistleTimer: this.whistleAnimTimer
+      });
     }
 
     if (this.mounted && this.mountRig) {
       this.mountRig.root.position.copy(this.pos);
-      this.mountRig.root.rotation.y = this.yaw + Math.PI;
+      this.mountRig.root.rotation.y = this.avatarYaw + Math.PI;
       animateCreature(this.mountRig, dt, len > 0 ? 'walk' : 'idle', time);
     }
+
+    const selId = this.gameState.getSelectedItemId();
+    const isOrb = selId === 'orb_gold' || selId === 'orb_common' || selId === 'orb_supreme';
 
     if (!this.thirdPerson) {
       const bob =
         len > 0 && this.onGround
           ? Math.sin(time * (sprinting ? 12 : 8)) * 0.025
           : Math.sin(time * 2) * 0.006;
-      if (this.swingTimer > 0) this.swingTimer = Math.max(0, this.swingTimer - dt);
-      const dur = this.swingDuration || 0.22;
-      const swing = Math.sin((this.swingTimer / dur) * Math.PI) * 0.45;
-      this.handGroup.position.set(0, bob - swing * 0.14, -swing * 0.16);
-      this.handGroup.rotation.x = -swing * 0.65;
-      const selId = this.gameState.getSelectedItemId();
-      if (
-        this.handItemMesh &&
-        (selId === 'orb_gold' || selId === 'orb_common' || selId === 'orb_supreme')
-      ) {
+      const swingAmt = swing * 0.45;
+      this.handGroup.position.set(0, bob - swingAmt * 0.14, -swingAmt * 0.16);
+      this.handGroup.rotation.x = -swingAmt * 0.65;
+      if (this.handItemMesh && isOrb) {
         this.handItemMesh.rotation.y += dt * 1.1;
       }
       if (this.handOrbSparkles) {
         this.handOrbSparkles.rotation.y -= dt * 2.4;
         this.handOrbSparkles.rotation.x = Math.sin(time * 2.0) * 0.25;
+      }
+    } else {
+      if (this.thirdPersonItemMesh && isOrb) {
+        this.thirdPersonItemMesh.rotation.y += dt * 1.1;
+      }
+      if (this.thirdPersonOrbSparkles) {
+        this.thirdPersonOrbSparkles.rotation.y -= dt * 2.4;
+        this.thirdPersonOrbSparkles.rotation.x = Math.sin(time * 2.0) * 0.25;
       }
     }
 

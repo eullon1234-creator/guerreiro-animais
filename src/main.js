@@ -6,8 +6,9 @@ import { DropManager } from './graphics/drops.js';
 import { VoxelWorld, STARTER_PEDESTALS, WORLD_LANDMARKS, WAYPOINTS } from './world/worldGen.js';
 import { WorldMesher } from './world/chunkMesher.js';
 import { SkySystem } from './world/skySystem.js';
-import { WeatherSystem } from './world/weatherSystem.js';
+import { WeatherSystem, WEATHER_BY_BIOME } from './world/weatherSystem.js';
 import { FoliageSystem } from './world/foliage.js';
+import { RaidDenManager } from './world/raidDenManager.js';
 import { createCreatureMesh, animateCreature } from './creatures/creatureModels.js';
 import { WildManager } from './creatures/wildManager.js';
 import { TrainerManager } from './creatures/trainerManager.js';
@@ -114,6 +115,7 @@ const weather = new WeatherSystem(scene);
 const particles = new ParticleSystem(scene);
 const wildManager = new WildManager(scene, world, labelsLayer);
 const trainerManager = new TrainerManager(scene, world, labelsLayer);
+const raidDenManager = new RaidDenManager(scene, world, labelsLayer);
 const gameState = new GameState();
 const companion = new CompanionFollower(scene, world, gameState);
 
@@ -223,22 +225,44 @@ const player = new PlayerController({
       openModalTab(payload);
     } else if (type === 'restBed') {
       restAtBed();
+    } else if (type === 'whistle') {
+      soundEngine.playWhistle();
+      particles.emitWhistleRing(payload || player.pos);
     } else if (type === 'toast') {
       showToast(payload);
     }
   }
 });
 
+function handleWhistle() {
+  if (mode !== 'explore' || modals.isOpen()) return;
+  player.triggerWhistle();
+  const reacted = wildManager.triggerWhistle(player.pos, 18);
+  showToast(
+    reacted > 0
+      ? `🎵 Assobio! ${reacted} criatura(s) próxima(s) reagiram!`
+      : '🎵 Assobio! Nenhuma criatura selvagem por perto.'
+  );
+}
+
+function handleToggleCrouch() {
+  if (mode !== 'explore' || modals.isOpen()) return;
+  const stealth = player.toggleCrouch();
+  touchControls.setCrouchState(stealth);
+  showToast(stealth ? '🥷 Modo Furtivo ativado' : 'Modo Furtivo desativado');
+}
+
 function handleToggleMount() {
   if (mode !== 'explore' || modals.isOpen()) return;
   const res = player.toggleMount();
   touchControls.setMountedState(player.mounted);
+  touchControls.setCrouchState(player.isStealth());
   if (res.mounted) {
     showToast(`🐎 Montou em ${res.name} (${res.bonus.label})!`);
   } else if (res.reason) {
     showToast(res.reason);
   } else {
-    companion.syncWithLeader(player.pos, player.yaw, true);
+    companion.syncWithLeader(player.pos, player.avatarYaw, true);
     showToast('Desmontou do companheiro.');
   }
 }
@@ -249,7 +273,9 @@ const touchControls = new TouchControlsUI(touchContainer, {
   onPrimary: () => player.handlePrimaryAction(),
   onSecondary: () => player.handleSecondaryAction(),
   onMiningHold: (active) => player.setMiningHold(active),
-  onToggleMount: () => handleToggleMount()
+  onToggleMount: () => handleToggleMount(),
+  onWhistle: () => handleWhistle(),
+  onToggleCrouch: () => handleToggleCrouch()
 });
 
 const battleSystem = new BattleSystem({
@@ -259,7 +285,19 @@ const battleSystem = new BattleSystem({
   particles,
   gameState,
   battleUI,
+  onWeatherChange: (weatherKey) => {
+    const map = {
+      sunny: WEATHER_BY_BIOME.plains,
+      rain: WEATHER_BY_BIOME.forest,
+      snow: WEATHER_BY_BIOME.river_ice,
+      storm: WEATHER_BY_BIOME.mountain
+    };
+    return map[weatherKey] || null;
+  },
   onBattleEnd: (result) => {
+    if (result.raidDenId && (result.outcome === 'victory' || result.outcome === 'captured')) {
+      raidDenManager.markDenCleared(result.raidDenId);
+    }
     if (result.trainerEntity?.rig?.root) {
       result.trainerEntity.rig.root.visible = true;
     }
@@ -268,7 +306,10 @@ const battleSystem = new BattleSystem({
         wildManager.markDefeated(result.wildEntity);
       } else {
         result.wildEntity.rig.root.visible = true;
+        wildManager.setFleeGrace(result.wildEntity, 2.8);
       }
+    } else {
+      wildManager.setFleeGrace(null, 2.0);
     }
     if (result.outcome === 'defeat') {
       const camp = WAYPOINTS[0];
@@ -307,6 +348,7 @@ function applyImportedSaveData(data) {
   gameState.towerBestWave = data.towerBestWave || 0;
   gameState.towerCurrentWave = data.towerCurrentWave || 1;
   gameState.towerCoins = data.towerCoins || 0;
+  gameState.campBuff = data.campBuff && data.campBuff.expiresAt > Date.now() ? data.campBuff : null;
   gameState.questFlags = {
     craftedGoldOrb: false,
     equippedAmulet: false,
@@ -325,7 +367,9 @@ function applyImportedSaveData(data) {
   }
   if (data.playerPos) {
     player.pos.set(data.playerPos.x, data.playerPos.y, data.playerPos.z);
+    player.vel.set(0, 0, 0);
     player.yaw = data.playerPos.yaw ?? 0;
+    player.resolveVerticalOverlap();
   }
   if (typeof data.timeOfDay === 'number') {
     sky.timeOfDay = data.timeOfDay;
@@ -464,11 +508,15 @@ soundEngine.setMusicEnabled(activeSettings.musicEnabled);
 checkOrientationOverlay();
 
 function healAtCampfire() {
-  gameState.healAllParty();
+  const { usedHerbs } = gameState.cookCampStew();
   soundEngine.playHeal();
   particles.emitLevelUp(player.pos);
   exploreHUD.refreshPartyAndHotbar();
-  showToast('Fogueira: Toda a sua equipe recuperou 100% de HP e Energia!');
+  showToast(
+    usedHerbs
+      ? '🍲 Acampamento: Equipe 100% curada + Ensopado de Ervas (+25% XP por 5min)!'
+      : 'Fogueira: Toda a sua equipe recuperou 100% de HP e Energia!'
+  );
   triggerSave();
 }
 
@@ -513,22 +561,67 @@ function getNearbyFurnitureAction() {
   return null;
 }
 
-function triggerContextAction() {
-  if (mode !== 'explore' || modals.isOpen()) return;
+function startWildEncounter(wildEntity, reasonToast = null) {
+  if (!wildEntity || mode !== 'explore' || modals.isOpen()) return;
   const activeBiome = world.getBiomeAt(player.pos.x, player.pos.z);
   const activeWeather = weather.getWeatherForBiome(activeBiome.id);
+  player.dismount(true);
+  touchControls.setMountedState(false);
+  touchControls.setCrouchState(false);
+  player.setEnabled(false);
+  touchControls.setModeVisible(false);
+  exploreHUD.hide();
+  mode = 'battle';
+  if (reasonToast) showToast(reasonToast);
+  soundEngine.setMusicMode(wildEntity.isBoss ? 'boss' : 'battle');
+  battleSystem.startBattle(wildEntity, { weather: activeWeather });
+}
 
-  // 1. Criatura Selvagem próxima
+function startTrainerEncounter(npc) {
+  if (!npc || mode !== 'explore' || modals.isOpen()) return;
+  const activeBiome = world.getBiomeAt(player.pos.x, player.pos.z);
+  const activeWeather = weather.getWeatherForBiome(activeBiome.id);
+  player.dismount(true);
+  touchControls.setMountedState(false);
+  touchControls.setCrouchState(false);
+  player.setEnabled(false);
+  touchControls.setModeVisible(false);
+  exploreHUD.hide();
+  mode = 'battle';
+  soundEngine.setMusicMode(npc.def.isSecretBoss ? 'boss' : 'battle');
+  battleSystem.startBattle(npc, { weather: activeWeather });
+}
+
+function startRaidEncounter(denObj) {
+  if (!denObj || mode !== 'explore' || modals.isOpen()) return;
+  const activeBiome = world.getBiomeAt(player.pos.x, player.pos.z);
+  const activeWeather = weather.getWeatherForBiome(activeBiome.id);
+  const raidEncounter = raidDenManager.buildEncounterForDen(denObj, gameState.party);
+  player.dismount(true);
+  touchControls.setMountedState(false);
+  touchControls.setCrouchState(false);
+  player.setEnabled(false);
+  touchControls.setModeVisible(false);
+  exploreHUD.hide();
+  mode = 'battle';
+  soundEngine.setMusicMode('boss');
+  battleSystem.startBattle(null, { weather: activeWeather, raidEncounter });
+}
+
+function triggerContextAction() {
+  if (mode !== 'explore' || modals.isOpen()) return;
+
+  // 1. Ninho de Cristal (Raid Den) próximo
+  const nearDen = raidDenManager.getNearestActiveDen(player.pos, 4.6);
+  if (nearDen) {
+    startRaidEncounter(nearDen.den);
+    return;
+  }
+
+  // 2. Criatura Selvagem próxima
   const nearWild = wildManager.getNearestWild(player.pos, 5.5);
   if (nearWild) {
-    player.dismount(true);
-    touchControls.setMountedState(false);
-    player.setEnabled(false);
-    touchControls.setModeVisible(false);
-    exploreHUD.hide();
-    mode = 'battle';
-    soundEngine.setMusicMode(nearWild.entity.isBoss ? 'boss' : 'battle');
-    battleSystem.startBattle(nearWild.entity, { weather: activeWeather });
+    startWildEncounter(nearWild.entity);
     return;
   }
 
@@ -547,14 +640,7 @@ function triggerContextAction() {
       showToast(`Selo bloqueado! Conquiste as 3 Insígnias dos Guardiões (${count}/3) para enfrentar Solarius.`);
       return;
     }
-    player.dismount(true);
-    touchControls.setMountedState(false);
-    player.setEnabled(false);
-    touchControls.setModeVisible(false);
-    exploreHUD.hide();
-    mode = 'battle';
-    soundEngine.setMusicMode(npc.def.isSecretBoss ? 'boss' : 'battle');
-    battleSystem.startBattle(npc, { weather: activeWeather });
+    startTrainerEncounter(npc);
     return;
   }
 
@@ -600,7 +686,8 @@ function normalizeCreaturesList(list) {
   return list.map((c) => ({
     ...c,
     shiny: Boolean(c.shiny),
-    amuletId: c.amuletId || null
+    amuletId: c.amuletId || null,
+    customMoves: Array.isArray(c.customMoves) ? c.customMoves : null
   }));
 }
 
@@ -693,6 +780,10 @@ document.addEventListener(
       }
     } else if (e.code === 'KeyF' || k === 'f') {
       triggerContextAction();
+    } else if (e.code === 'KeyQ' || k === 'q') {
+      handleWhistle();
+    } else if (e.code === 'KeyZ' || k === 'z') {
+      handleToggleCrouch();
     } else if (e.code === 'KeyR' || k === 'r') {
       handleToggleMount();
     } else if (e.code === 'KeyC' || k === 'c') {
@@ -764,6 +855,7 @@ function animate(now) {
     companion.setVisible(false);
     wildManager.update(dt, new THREE.Vector3(49, 10, 68), camera, false, false, true);
     trainerManager.update(dt, new THREE.Vector3(49, 10, 68), camera, false, true);
+    raidDenManager.update(dt, timeSec, new THREE.Vector3(49, 10, 68), camera, false, true);
   } else if (mode === 'explore') {
     const biome = world.getBiomeAt(player.pos.x, player.pos.z);
     const activeWeather = weather.getWeatherForBiome(biome.id);
@@ -771,9 +863,17 @@ function animate(now) {
     weather.update(dt, player.pos, biome.id);
     player.update(dt, timeSec);
     drops.update(dt, player.pos, player.getDropMagnetRadius());
-    companion.update(dt, player.pos, player.yaw, !player.mounted);
-    wildManager.update(dt, player.pos, camera, sky.isNight(), false, modals.isOpen());
-    trainerManager.update(dt, player.pos, camera, false, modals.isOpen());
+    companion.update(dt, player.pos, player.thirdPerson ? player.avatarYaw : player.yaw, !player.mounted);
+    const contactWild = wildManager.update(dt, player.pos, camera, sky.isNight(), false, modals.isOpen(), {
+      stealth: player.isStealth(),
+      canTriggerEncounter: !modals.isOpen()
+    });
+    trainerManager.update(dt, player.pos, camera, false, modals.isOpen(), gameState);
+    raidDenManager.update(dt, timeSec, player.pos, camera, false, modals.isOpen());
+
+    if (contactWild) {
+      startWildEncounter(contactWild, `⚡ ${contactWild.species.name} selvagem avançou para a batalha!`);
+    }
 
     if (biome.id === 'volcano' && Math.random() < dt * 8) {
       particles.emitEmber(
@@ -784,12 +884,13 @@ function animate(now) {
       );
     }
 
+    const nearestDen = raidDenManager.getNearestActiveDen(player.pos, 4.6);
     const nearestWild = wildManager.getNearestWild(player.pos, 5.5);
     const nearestNpc = trainerManager.getNearestNpc(player.pos, 4.6);
     const nearestPet = wildManager.getNearestPasturePet(player.pos, 4.2);
     const furn = getNearbyFurnitureAction();
 
-    touchControls.setInteractReady(Boolean(nearestWild || nearestNpc || nearestPet || furn));
+    touchControls.setInteractReady(Boolean(nearestDen || nearestWild || nearestNpc || nearestPet || furn));
 
     exploreHUD.updateLive({
       playerPos: player.pos,
@@ -801,9 +902,14 @@ function animate(now) {
       nearestWild,
       nearestNpc,
       nearestPet,
-      contextHint: furn ? furn.hint : null,
+      contextHint: nearestDen
+        ? `<strong>[F]</strong> Entrar na Raid <b>${nearestDen.den.def.name} (${'★'.repeat(nearestDen.den.def.stars)})</b>`
+        : furn
+          ? furn.hint
+          : null,
       wildEntities: wildManager.entities,
-      npcEntities: trainerManager.npcs
+      npcEntities: trainerManager.npcs,
+      raidDens: raidDenManager.dens
     });
 
     saveTimer += dt;
@@ -819,6 +925,7 @@ function animate(now) {
     battleSystem.update(dt, timeSec);
     wildManager.update(dt, player.pos, camera, sky.isNight(), true, true);
     trainerManager.update(dt, player.pos, camera, true, true);
+    raidDenManager.update(dt, timeSec, player.pos, camera, true, true);
   }
 
   particles.update(dt);

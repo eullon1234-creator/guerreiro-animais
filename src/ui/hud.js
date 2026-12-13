@@ -284,7 +284,8 @@ export class ExploreHUD {
     nearestPet,
     contextHint,
     wildEntities = [],
-    npcEntities = []
+    npcEntities = [],
+    raidDens = []
   }) {
     if (!this.rendered) return;
 
@@ -407,6 +408,19 @@ export class ExploreHUD {
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }
+      }
+
+      for (const den of raidDens) {
+        if (!den.active) continue;
+        const [mx, mz] = toMM(den.pos.x, den.pos.z);
+        if (mx < 0 || mx > mm.width || mz < 0 || mz > mm.height) continue;
+        ctx.fillStyle = den.def.stars >= 4 ? '#facc15' : '#ec4899';
+        ctx.strokeStyle = '#fdf4ff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(mx, mz, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
 
       const [px, pz] = toMM(playerPos.x, playerPos.z);

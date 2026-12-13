@@ -21,6 +21,7 @@ export function getDefaultSettings() {
     touchSensitivity: 1.0,
     haptics: true,
     showFps: false,
+    fastBattleCamera: false,
     soundVolume: 1.0,
     musicEnabled: true
   };

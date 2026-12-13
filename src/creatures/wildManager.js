@@ -58,6 +58,7 @@ export class WildManager {
     this.labelsLayer = labelsLayer;
     this.entities = [];
     this.campPets = [];
+    this.globalEncounterCooldown = 0;
     this.group = new THREE.Group();
     this.group.name = 'WildCreatures';
     this.scene.add(this.group);
@@ -85,6 +86,7 @@ export class WildManager {
     const { species, level, isBoss, shiny } = entity;
     const elInfo = ELEMENTS[species.element];
     return `
+      <div class="wl-state-badge hidden"></div>
       <div class="wl-name">${isBoss ? '★ ' : ''}${shiny ? '✦ ' : ''}${species.name} <span class="wl-lv">Nv.${level}</span>${
         shiny ? ' <em class="wl-shiny-tag">LUMINOSO</em>' : ''
       }</div>
@@ -125,6 +127,9 @@ export class WildManager {
       targetZ: def.z,
       waitTimer: Math.random() * 2,
       respawnTimer: 0,
+      encounterCooldown: 0,
+      whistleTimer: 0,
+      aiState: 'wander',
       active: true,
       labelEl
     };
@@ -263,6 +268,49 @@ export class WildManager {
     entity.rig.root.visible = false;
     entity.labelEl.classList.add('hidden');
     entity.respawnTimer = entity.isBoss ? 45 : 22;
+    entity.aiState = 'wander';
+  }
+
+  setFleeGrace(entity = null, seconds = 2.8) {
+    this.globalEncounterCooldown = Math.max(this.globalEncounterCooldown, seconds);
+    if (entity) {
+      entity.encounterCooldown = 4.5;
+      entity.aiState = 'wander';
+    }
+  }
+
+  triggerWhistle(playerPos, radius = 18) {
+    let reacted = 0;
+    for (const e of this.entities) {
+      if (!e.active || e.isBoss) continue;
+      if (e.pos.distanceTo(playerPos) <= radius) {
+        e.whistleTimer = 4.5;
+        e.targetX = playerPos.x;
+        e.targetZ = playerPos.z;
+        reacted += 1;
+      }
+    }
+    return reacted;
+  }
+
+  setEntityBadge(entity, badgeType) {
+    const badgeEl = entity.labelEl?.querySelector('.wl-state-badge');
+    if (!badgeEl) return;
+    if (!badgeType) {
+      badgeEl.classList.add('hidden');
+      badgeEl.className = 'wl-state-badge hidden';
+      badgeEl.textContent = '';
+      return;
+    }
+    badgeEl.className = `wl-state-badge state-${badgeType}`;
+    badgeEl.textContent =
+      badgeType === 'chase'
+        ? '!'
+        : badgeType === 'flee'
+          ? '!?'
+          : badgeType === 'whistle'
+            ? '🎵'
+            : '?';
   }
 
   getNearestWild(playerPos, maxDist = 5.5) {
@@ -339,7 +387,13 @@ export class WildManager {
     return true;
   }
 
-  update(dt, playerPos, camera, isNight, battleActive, hideLabels = false) {
+  update(dt, playerPos, camera, isNight, battleActive, hideLabels = false, opts = {}) {
+    const stealth = Boolean(opts?.stealth);
+    const canTriggerEncounter = Boolean(opts?.canTriggerEncounter);
+    if (this.globalEncounterCooldown > 0) {
+      this.globalEncounterCooldown = Math.max(0, this.globalEncounterCooldown - dt);
+    }
+    let contactEncounter = null;
     const bounds = WORLD_LANDMARKS.pastureBounds || { minX: 52.8, maxX: 56.2, minZ: 50.8, maxZ: 54.2 };
 
     // Animar e movimentar suavemente os moradores do Pasto Vivo
@@ -408,6 +462,9 @@ export class WildManager {
         }
       }
 
+      if (e.encounterCooldown > 0) e.encounterCooldown = Math.max(0, e.encounterCooldown - dt);
+      if (e.whistleTimer > 0) e.whistleTimer = Math.max(0, e.whistleTimer - dt);
+
       if (!battleActive) {
         if (e.isBoss) {
           const distToPlayer = e.pos.distanceTo(playerPos);
@@ -416,15 +473,73 @@ export class WildManager {
             e.rig.root.rotation.y = ang;
           }
           animateCreature(e.rig, dt, 'idle');
+          this.setEntityBadge(e, distToPlayer < 12 ? 'chase' : null);
         } else {
+          const distToPlayer = Math.hypot(playerPos.x - e.pos.x, playerPos.z - e.pos.z);
+          const distFromHome = Math.hypot(e.pos.x - e.homeX, e.pos.z - e.homeZ);
+          const temperament = e.species.temperament || 'curious';
+          const detectRange = stealth ? 3.8 : 8.5;
+          const campSafeDist = Math.hypot(e.pos.x - 49, e.pos.z - 58);
+
+          let badgeType = null;
+          let moveSpeed = e.rig.isFlying ? 2.4 : 1.5;
+
+          if (
+            e.encounterCooldown <= 0 &&
+            campSafeDist > 11 &&
+            temperament === 'aggressive' &&
+            distToPlayer < detectRange &&
+            distFromHome < e.radius + 8
+          ) {
+            e.aiState = 'chase';
+            e.targetX = playerPos.x;
+            e.targetZ = playerPos.z;
+            moveSpeed = e.rig.isFlying ? 3.2 : 2.75;
+            badgeType = 'chase';
+          } else if (
+            temperament === 'timid' &&
+            !stealth &&
+            distToPlayer < detectRange &&
+            e.whistleTimer <= 0
+          ) {
+            e.aiState = 'flee';
+            const awayX = e.pos.x - playerPos.x;
+            const awayZ = e.pos.z - playerPos.z;
+            const awayLen = Math.hypot(awayX, awayZ) || 1;
+            e.targetX = Math.max(3, Math.min(WORLD_SIZE_X - 4, e.pos.x + (awayX / awayLen) * 5));
+            e.targetZ = Math.max(3, Math.min(WORLD_SIZE_Z - 4, e.pos.z + (awayZ / awayLen) * 5));
+            moveSpeed = 3.0;
+            badgeType = 'flee';
+          } else if (e.whistleTimer > 0 && distToPlayer > 2.2) {
+            e.aiState = 'whistle';
+            e.targetX = playerPos.x;
+            e.targetZ = playerPos.z;
+            moveSpeed = e.rig.isFlying ? 3.0 : 2.15;
+            badgeType = 'whistle';
+          } else if (
+            temperament === 'curious' &&
+            distToPlayer < detectRange + 1.5 &&
+            distToPlayer > 2.3 &&
+            distFromHome < e.radius + 5
+          ) {
+            e.aiState = 'curious';
+            e.targetX = playerPos.x;
+            e.targetZ = playerPos.z;
+            moveSpeed = 1.65;
+            badgeType = 'curious';
+          } else {
+            e.aiState = 'wander';
+          }
+
+          this.setEntityBadge(e, badgeType);
+
           e.waitTimer -= dt;
           const distTarget = Math.hypot(e.targetX - e.pos.x, e.targetZ - e.pos.z);
           if (distTarget > 0.25) {
-            const speed = e.rig.isFlying ? 2.4 : 1.5;
             const dx = (e.targetX - e.pos.x) / distTarget;
             const dz = (e.targetZ - e.pos.z) / distTarget;
-            const nx = Math.max(2, Math.min(WORLD_SIZE_X - 3, e.pos.x + dx * speed * dt));
-            const nz = Math.max(2, Math.min(WORLD_SIZE_Z - 3, e.pos.z + dz * speed * dt));
+            const nx = Math.max(2, Math.min(WORLD_SIZE_X - 3, e.pos.x + dx * moveSpeed * dt));
+            const nz = Math.max(2, Math.min(WORLD_SIZE_Z - 3, e.pos.z + dz * moveSpeed * dt));
             const ny = this.world.getSurfaceHeight(nx, nz);
 
             if (Math.abs(ny - e.pos.y) <= 2.2) {
@@ -453,6 +568,17 @@ export class WildManager {
               e.waitTimer = 2.0 + Math.random() * 3.5;
             }
           }
+
+          if (
+            canTriggerEncounter &&
+            !contactEncounter &&
+            this.globalEncounterCooldown <= 0 &&
+            e.encounterCooldown <= 0 &&
+            distToPlayer < 1.38 &&
+            Math.abs(e.pos.y - playerPos.y) < 2.2
+          ) {
+            contactEncounter = e;
+          }
         }
       }
 
@@ -469,5 +595,6 @@ export class WildManager {
       );
     }
     void isNight;
+    return contactEncounter;
   }
 }

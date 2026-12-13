@@ -210,6 +210,22 @@ class SoundEngine {
     });
   }
 
+  playWhistle() {
+    this.tone({ freq: 880, endFreq: 1320, type: 'sine', duration: 0.14, gain: 0.085 });
+    this.tone({ freq: 1180, endFreq: 1480, type: 'sine', duration: 0.16, gain: 0.075, delay: 0.14 });
+  }
+
+  playAlert() {
+    this.tone({ freq: 720, endFreq: 980, type: 'square', duration: 0.09, gain: 0.07 });
+  }
+
+  playColosso() {
+    this.noise({ duration: 0.35, gain: 0.14, highpass: 80, lowpass: 600 });
+    [110, 146.8, 220, 330].forEach((freq, i) => {
+      this.tone({ freq, type: 'sawtooth', duration: 0.28, gain: 0.09, delay: i * 0.08 });
+    });
+  }
+
   setMusicMode(mode) {
     if (this.musicMode === mode) return;
     this.musicMode = mode;
