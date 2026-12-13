@@ -1298,6 +1298,10 @@ export class BattleSystem {
       this.arenaGroup.remove(orb);
       this.orbMesh = null;
 
+      if (eCreature.hp <= 0) {
+        eCreature.hp = eCreature.maxHp;
+        eCreature.ep = eCreature.maxEp;
+      }
       const dest = this.gameState.addCreatureToTeamOrStorage(eCreature);
       await this.handleEnemyDefeated(true, dest);
     } else {

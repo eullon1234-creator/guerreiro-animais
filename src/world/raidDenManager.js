@@ -84,7 +84,7 @@ export class RaidDenManager {
     den.active = false;
     den.beamMesh.visible = false;
     den.labelEl.classList.add('hidden');
-    den.respawnTimer = 45;
+    den.respawnTimer = 120;
   }
 
   getNearestActiveDen(playerPos, maxDist = 4.6) {
